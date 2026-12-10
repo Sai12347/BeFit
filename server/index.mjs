@@ -45,6 +45,25 @@ const DB_PATH = process.env.DATABASE_PATH
 
 const db = createDatabase(DB_PATH);
 
+// In-memory AI rate limiter & short TTL cache to prevent Gemini overload
+const aiRateLimit = new Map(); // userId -> timestamps[]
+const aiResponseCache = new Map(); // cacheKey -> { reply, expiresAt }
+const AI_RATE_LIMIT_WINDOW_MS = 60_000;
+const AI_RATE_LIMIT_MAX = 10;
+const AI_CACHE_TTL_MS = 5 * 60_000;
+
+function checkAiRateLimit(userId) {
+  const now = Date.now();
+  const timestamps = (aiRateLimit.get(userId) || []).filter((t) => now - t < AI_RATE_LIMIT_WINDOW_MS);
+  if (timestamps.length >= AI_RATE_LIMIT_MAX) {
+    aiRateLimit.set(userId, timestamps);
+    return false;
+  }
+  timestamps.push(now);
+  aiRateLimit.set(userId, timestamps);
+  return true;
+}
+
 // ---- Password & JWT helpers ----
 
 function hashPassword(password) {
@@ -1010,8 +1029,23 @@ const server = http.createServer(async (req, res) => {
         });
       }
 
+      if (!checkAiRateLimit(user.id)) {
+        return sendJson(res, 200, {
+          configured: true,
+          overloaded: true,
+          reply: null,
+          reason: 'Rate limit reached (max 10 AI messages/min). Showing instant offline suggestion instead.',
+        });
+      }
+
       const profile = getProfile(user.id);
       const today = new Date().toISOString().split('T')[0];
+      const cacheKey = `${user.id}:${today}:${message.toLowerCase()}`;
+      const cached = aiResponseCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now() && history.length <= 1) {
+        return sendJson(res, 200, { configured: true, reply: cached.reply, provider: 'gemini', cached: true });
+      }
+
       const todayMeals = getMealsWithItems(user.id, { date: today });
       const todayTotals = todayMeals.reduce(
         (acc, meal) => {
@@ -1051,7 +1085,7 @@ const server = http.createServer(async (req, res) => {
         .filter(Boolean)
         .join(' ');
 
-      const trimmedHistory = history.slice(-8);
+      const trimmedHistory = history.slice(-4);
       const firstUserIdx = trimmedHistory.findIndex((m) => m.role === 'user');
       const cleanHistory = firstUserIdx >= 0 ? trimmedHistory.slice(firstUserIdx) : [];
 
@@ -1063,17 +1097,34 @@ const server = http.createServer(async (req, res) => {
         { role: 'user', parts: [{ text: message }] },
       ];
 
-      const geminiRes = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_MODEL)}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: systemPrompt }] },
-            contents,
-          }),
-        }
-      );
+      const callGemini = () =>
+        fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_MODEL)}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: systemPrompt }] },
+              contents,
+              generationConfig: { maxOutputTokens: 512, temperature: 0.7 },
+            }),
+          }
+        );
+
+      let geminiRes = await callGemini();
+      if (geminiRes.status === 429 || geminiRes.status === 503) {
+        await new Promise((r) => setTimeout(r, 1500));
+        geminiRes = await callGemini();
+      }
+
+      if (geminiRes.status === 429 || geminiRes.status === 503) {
+        return sendJson(res, 200, {
+          configured: true,
+          overloaded: true,
+          reply: null,
+          reason: 'Gemini is temporarily busy. Showing instant offline suggestion instead.',
+        });
+      }
 
       if (!geminiRes.ok) {
         const errText = await geminiRes.text();
@@ -1092,6 +1143,10 @@ const server = http.createServer(async (req, res) => {
       const reply =
         geminiData?.candidates?.[0]?.content?.parts?.map((p) => p.text).filter(Boolean).join('\n') ||
         'I could not generate a response right now. Please try again.';
+
+      if (history.length <= 1) {
+        aiResponseCache.set(cacheKey, { reply, expiresAt: Date.now() + AI_CACHE_TTL_MS });
+      }
 
       return sendJson(res, 200, { configured: true, reply, provider: 'gemini' });
     }

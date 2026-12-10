@@ -65,8 +65,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     restoreSession();
+
+    const handleUnauthorized = () => {
+      if (!mounted) return;
+      setUser(null);
+      setProfile(null);
+    };
+    window.addEventListener('befit:unauthorized', handleUnauthorized);
+
     return () => {
       mounted = false;
+      window.removeEventListener('befit:unauthorized', handleUnauthorized);
     };
   }, []);
 

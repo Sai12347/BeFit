@@ -40,23 +40,34 @@ export function AIAssistantPage() {
     setInput('');
     setThinking(true);
 
-    const { data, error } = await apiRequest<{ configured?: boolean; reply?: string | null }>(
-      '/api/ai/chat',
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          message: messageText,
-          history: messages.map((m) => ({ role: m.role, content: m.content })),
-        }),
-      }
-    );
+    const { data, error } = await apiRequest<{
+      configured?: boolean;
+      overloaded?: boolean;
+      reason?: string;
+      reply?: string | null;
+    }>('/api/ai/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        message: messageText,
+        history: messages.map((m) => ({ role: m.role, content: m.content })),
+      }),
+    });
 
     if (data?.configured && data.reply) {
       setMessages((prev) => [...prev, { role: 'assistant', content: data.reply as string }]);
+    } else if (data?.overloaded) {
+      const fallback = generateResponse(messageText, profile);
+      setMessages((prev) => [
+        ...prev,
+        {
+          ...fallback,
+          content: `${fallback.content}\n\n(${data.reason || 'Gemini is temporarily busy — switched to instant local assistant.'})`,
+        },
+      ]);
     } else if (error) {
       setMessages((prev) => [
         ...prev,
-        { role: 'assistant', content: `Gemini API error: ${error}` },
+        { role: 'assistant', content: error },
       ]);
     } else {
       const fallback = generateResponse(messageText, profile);

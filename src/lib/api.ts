@@ -32,6 +32,10 @@ export async function apiRequest<T>(
     const json = text ? JSON.parse(text) : null;
 
     if (!res.ok) {
+      if (res.status === 401 && path !== '/api/auth/login' && path !== '/api/auth/register' && path !== '/api/auth/google') {
+        setAuthToken(null);
+        window.dispatchEvent(new Event('befit:unauthorized'));
+      }
       return {
         data: null,
         error: json?.error || `Request failed (${res.status})`,
