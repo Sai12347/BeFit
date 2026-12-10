@@ -40,6 +40,62 @@ export function DashboardPage() {
   const [loggedIds, setLoggedIds] = useState<Record<number, boolean>>({});
   const [selectedMealType, setSelectedMealType] = useState<'breakfast' | 'lunch' | 'dinner' | 'snack'>('dinner');
   const [selectedRecipe, setSelectedRecipe] = useState<BudgetSuggestion | null>(null);
+  const [loadingPlanRecipe, setLoadingPlanRecipe] = useState<string | null>(null);
+
+  async function openPlanMealRecipe(meal: {
+    name: string;
+    mealType: string;
+    targetCalories: number;
+    suggestedFoods: string[];
+  }) {
+    setLoadingPlanRecipe(meal.mealType);
+    const query = meal.suggestedFoods.slice(0, 2).join(' ');
+    const dietParam =
+      profile?.dietary_preference && profile.dietary_preference !== 'none'
+        ? `&diet=${encodeURIComponent(profile.dietary_preference)}`
+        : '';
+
+    const { data } = await apiRequest<{ configured: boolean; data: BudgetSuggestion[] }>(
+      `/api/spoonacular/foods?query=${encodeURIComponent(query)}&maxCalories=${Math.max(250, meal.targetCalories + 150)}&number=1${dietParam}`
+    );
+
+    setLoadingPlanRecipe(null);
+
+    const found = data?.data?.[0];
+    if (found) {
+      setSelectedRecipe(found);
+      return;
+    }
+
+    // Fallback built-in recipe using the exact suggested foods so a recipe always opens
+    const foods = meal.suggestedFoods;
+    const estProtein = Math.round((meal.targetCalories * 0.3) / 4);
+    const estCarbs = Math.round((meal.targetCalories * 0.4) / 4);
+    const estFat = Math.round((meal.targetCalories * 0.3) / 9);
+
+    setSelectedRecipe({
+      spoonacular_id: Date.now(),
+      name: `${meal.name}: ${foods.slice(0, 3).join(' & ')} Bowl`,
+      image: '',
+      calories: meal.targetCalories,
+      protein: estProtein,
+      carbs: estCarbs,
+      fat: estFat,
+      serving_size: '1 balanced serving',
+      dietary_tags: profile?.dietary_preference && profile.dietary_preference !== 'none' ? [profile.dietary_preference] : [],
+      readyInMinutes: 15,
+      ingredients: [
+        ...foods.map((f) => `1 serving ${f}`),
+        '1 tsp olive oil or ghee',
+        'Salt, pepper, and herbs/spices to taste',
+      ],
+      steps: [
+        `Wash and prep your ${foods.join(', ')}.`,
+        `Cook the primary protein/grain (${foods[0]}${foods[1] ? ` and ${foods[1]}` : ''}) over medium heat with 1 tsp oil and seasonings until tender and cooked through.`,
+        `Combine all ingredients in a bowl, adjust seasoning, and serve fresh to stay around ${meal.targetCalories} kcal.`,
+      ],
+    });
+  }
 
   async function loadData() {
     const today = todayString();
@@ -392,19 +448,29 @@ export function DashboardPage() {
               profile.goal,
               profile.dietary_preference
             ).map((meal) => (
-              <div key={meal.mealType} className="flex items-center justify-between p-2.5 rounded-xl bg-neutral-50">
-                <div className="flex items-center gap-2.5">
-                  <span className="text-base">
+              <div key={meal.mealType} className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-neutral-50">
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <span className="text-base flex-shrink-0">
                     {meal.mealType === 'breakfast' ? '🌅' : meal.mealType === 'lunch' ? '☀️' : meal.mealType === 'dinner' ? '🌙' : '🍎'}
                   </span>
-                  <div>
+                  <div className="min-w-0">
                     <div className="text-sm font-medium text-neutral-800">{meal.name}</div>
-                    <div className="text-xs text-neutral-400">{meal.suggestedFoods.slice(0, 3).join(', ')}</div>
+                    <div className="text-xs text-neutral-400 truncate">{meal.suggestedFoods.join(', ')}</div>
                   </div>
                 </div>
-                <div className="text-right">
-                  <div className="text-sm font-semibold text-primary-600">{meal.targetCalories}</div>
-                  <div className="text-xs text-neutral-400">kcal</div>
+                <div className="flex items-center gap-2.5 flex-shrink-0">
+                  <button
+                    onClick={() => openPlanMealRecipe(meal)}
+                    disabled={loadingPlanRecipe === meal.mealType}
+                    className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white border border-primary-200 text-primary-700 hover:bg-primary-50 flex items-center gap-1 transition-colors"
+                  >
+                    <ChefHat className="w-3.5 h-3.5" />
+                    {loadingPlanRecipe === meal.mealType ? 'Loading...' : 'Recipe'}
+                  </button>
+                  <div className="text-right min-w-[44px]">
+                    <div className="text-sm font-semibold text-primary-600">{meal.targetCalories}</div>
+                    <div className="text-xs text-neutral-400">kcal</div>
+                  </div>
                 </div>
               </div>
             ))}
