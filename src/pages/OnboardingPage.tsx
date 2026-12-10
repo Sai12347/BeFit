@@ -48,7 +48,7 @@ export function OnboardingPage() {
     if (step === 1) {
       const h = Number(heightCm);
       const w = Number(weightKg);
-      return Boolean(heightCm && h > 0 && weightKg && w >= 20 && w <= 300);
+      return Boolean(heightCm && h >= 100 && h <= 250 && weightKg && w >= 20 && w <= 300);
     }
     if (step === 2) return activityLevel && goal;
     if (step === 3) return true;
@@ -200,12 +200,17 @@ export function OnboardingPage() {
                 <label className="block text-sm font-medium text-neutral-700 mb-1.5">Height (cm)</label>
                 <input
                   type="number"
+                  min={100}
+                  max={250}
                   value={heightCm}
                   onChange={(e) => setHeightCm(e.target.value)}
-                  placeholder="170"
+                  placeholder="170 (100 - 250 cm)"
                   className="input-field"
                   autoFocus
                 />
+                {heightCm && (Number(heightCm) < 100 || Number(heightCm) > 250) && (
+                  <p className="text-xs text-red-500 mt-1">Please enter a height between 100 cm and 250 cm.</p>
+                )}
               </div>
 
               <div>

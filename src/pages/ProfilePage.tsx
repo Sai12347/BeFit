@@ -55,6 +55,13 @@ export function ProfilePage() {
 
   async function handleSave() {
     setError(null);
+    if (form.height_cm !== undefined && form.height_cm !== null) {
+      const h = Number(form.height_cm);
+      if (Number.isNaN(h) || h < 100 || h > 250) {
+        setError('Please enter a valid height between 100 cm and 250 cm.');
+        return;
+      }
+    }
     if (form.weight_kg !== undefined && form.weight_kg !== null) {
       const w = Number(form.weight_kg);
       if (Number.isNaN(w) || w < 20 || w > 300) {
@@ -146,7 +153,8 @@ export function ProfilePage() {
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label className="block text-sm font-medium text-neutral-700 mb-1.5">Height (cm)</label>
-              <input type="number" value={form.height_cm ?? ''} onChange={(e) => update('height_cm', Number(e.target.value))} className="input-field" />
+              <input type="number" min={100} max={250} value={form.height_cm ?? ''} onChange={(e) => update('height_cm', Number(e.target.value))} className="input-field" />
+              <p className="text-xs text-neutral-400 mt-1">100 – 250 cm</p>
             </div>
             <div>
               <label className="block text-sm font-medium text-neutral-700 mb-1.5">Weight (kg)</label>

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { createDatabase } from './db.mjs';
+import { initDatabase } from './db.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -43,11 +43,11 @@ const DB_PATH = process.env.DATABASE_PATH
   ? path.resolve(ROOT_DIR, process.env.DATABASE_PATH)
   : path.join(__dirname, 'befit.db');
 
-const db = createDatabase(DB_PATH);
+const db = await initDatabase({ databaseUrl: process.env.DATABASE_URL, dbPath: DB_PATH });
 
 // In-memory AI rate limiter & short TTL cache to prevent Gemini overload
-const aiRateLimit = new Map(); // userId -> timestamps[]
-const aiResponseCache = new Map(); // cacheKey -> { reply, expiresAt }
+const aiRateLimit = new Map();
+const aiResponseCache = new Map();
 const AI_RATE_LIMIT_WINDOW_MS = 60_000;
 const AI_RATE_LIMIT_MAX = 10;
 const AI_CACHE_TTL_MS = 5 * 60_000;
@@ -85,7 +85,7 @@ function base64UrlEncode(input) {
   return Buffer.from(input).toString('base64url');
 }
 
-function signToken(payload, expiresInSeconds = 60 * 60 * 24 * 7) {
+function signToken(payload, expiresInSeconds = 60 * 60 * 24 * 30) {
   const header = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
   const body = base64UrlEncode(
     JSON.stringify({ ...payload, iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + expiresInSeconds })
@@ -146,17 +146,16 @@ async function readJsonBody(req) {
   });
 }
 
-function getAuthUser(req) {
+async function getAuthUser(req) {
   const authHeader = req.headers.authorization || '';
   if (!authHeader.startsWith('Bearer ')) return null;
   const payload = verifyToken(authHeader.slice(7).trim());
   if (!payload?.sub) return null;
-  const user = db.prepare('SELECT id, email, google_id, created_at FROM users WHERE id = ?').get(payload.sub);
-  return user || null;
+  return await db.queryOne('SELECT id, email, google_id, created_at FROM users WHERE id = ?', [payload.sub]);
 }
 
-function getProfile(userId) {
-  return db.prepare('SELECT * FROM profiles WHERE id = ?').get(userId) || null;
+async function getProfile(userId) {
+  return await db.queryOne('SELECT * FROM profiles WHERE id = ?', [userId]);
 }
 
 function formatFood(row) {
@@ -169,42 +168,50 @@ function formatFood(row) {
   }
   return {
     ...row,
+    calories: Number(row.calories),
+    protein: Number(row.protein),
+    carbs: Number(row.carbs),
+    fat: Number(row.fat),
     dietary_tags: Array.isArray(tags) ? tags : [],
     is_custom: Boolean(row.is_custom),
   };
 }
 
-function getMealsWithItems(userId, { date, from }) {
+async function getMealsWithItems(userId, { date, from }) {
   let meals;
   if (date) {
-    meals = db
-      .prepare('SELECT * FROM meals WHERE user_id = ? AND date = ? ORDER BY meal_type ASC')
-      .all(userId, date);
+    meals = await db.queryAll(
+      'SELECT * FROM meals WHERE user_id = ? AND date = ? ORDER BY meal_type ASC',
+      [userId, date]
+    );
   } else if (from) {
-    meals = db
-      .prepare('SELECT * FROM meals WHERE user_id = ? AND date >= ? ORDER BY date ASC, meal_type ASC')
-      .all(userId, from);
+    meals = await db.queryAll(
+      'SELECT * FROM meals WHERE user_id = ? AND date >= ? ORDER BY date ASC, meal_type ASC',
+      [userId, from]
+    );
   } else {
-    meals = db
-      .prepare('SELECT * FROM meals WHERE user_id = ? ORDER BY date DESC, meal_type ASC')
-      .all(userId);
+    meals = await db.queryAll(
+      'SELECT * FROM meals WHERE user_id = ? ORDER BY date DESC, meal_type ASC',
+      [userId]
+    );
   }
 
-  const itemsStmt = db.prepare(`
-    SELECT
-      mi.id, mi.meal_id, mi.food_id, mi.quantity, mi.created_at,
-      f.id AS f_id, f.name AS f_name, f.category AS f_category,
-      f.calories AS f_calories, f.protein AS f_protein, f.carbs AS f_carbs, f.fat AS f_fat,
-      f.serving_size AS f_serving_size, f.dietary_tags AS f_dietary_tags,
-      f.is_custom AS f_is_custom, f.user_id AS f_user_id, f.created_at AS f_created_at
-    FROM meal_items mi
-    JOIN foods f ON f.id = mi.food_id
-    WHERE mi.meal_id = ?
-    ORDER BY mi.created_at ASC
-  `);
+  const results = [];
+  for (const meal of meals) {
+    const rows = await db.queryAll(
+      `SELECT
+        mi.id, mi.meal_id, mi.food_id, mi.quantity, mi.created_at,
+        f.id AS f_id, f.name AS f_name, f.category AS f_category,
+        f.calories AS f_calories, f.protein AS f_protein, f.carbs AS f_carbs, f.fat AS f_fat,
+        f.serving_size AS f_serving_size, f.dietary_tags AS f_dietary_tags,
+        f.is_custom AS f_is_custom, f.user_id AS f_user_id, f.created_at AS f_created_at
+      FROM meal_items mi
+      JOIN foods f ON f.id = mi.food_id
+      WHERE mi.meal_id = ?
+      ORDER BY mi.created_at ASC`,
+      [meal.id]
+    );
 
-  return meals.map((meal) => {
-    const rows = itemsStmt.all(meal.id);
     const meal_items = rows.map((r) => ({
       id: r.id,
       meal_id: r.meal_id,
@@ -215,10 +222,10 @@ function getMealsWithItems(userId, { date, from }) {
         id: r.f_id,
         name: r.f_name,
         category: r.f_category,
-        calories: Number(r.f_calories),
-        protein: Number(r.f_protein),
-        carbs: Number(r.f_carbs),
-        fat: Number(r.f_fat),
+        calories: r.f_calories,
+        protein: r.f_protein,
+        carbs: r.f_carbs,
+        fat: r.f_fat,
         serving_size: r.f_serving_size,
         dietary_tags: r.f_dietary_tags,
         is_custom: r.f_is_custom,
@@ -226,8 +233,9 @@ function getMealsWithItems(userId, { date, from }) {
         created_at: r.f_created_at,
       }),
     }));
-    return { ...meal, meal_items };
-  });
+    results.push({ ...meal, meal_items });
+  }
+  return results;
 }
 
 // ---- Request Router ----
@@ -250,6 +258,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/api/health') {
       return sendJson(res, 200, {
         ok: true,
+        database: db.driver,
         googleConfigured: Boolean(GOOGLE_CLIENT_ID),
         geminiConfigured: Boolean(GEMINI_API_KEY),
         spoonacularConfigured: Boolean(SPOONACULAR_API_KEY),
@@ -282,7 +291,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: 'Name is required.' });
       }
 
-      const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+      const existing = await db.queryOne('SELECT id FROM users WHERE LOWER(email) = LOWER(?)', [email]);
       if (existing) {
         return sendJson(res, 409, { error: 'An account with this email already exists. Please sign in instead.' });
       }
@@ -291,28 +300,23 @@ const server = http.createServer(async (req, res) => {
       const passwordHash = hashPassword(password);
       const now = new Date().toISOString();
 
-      db.exec('BEGIN');
-      try {
-        db.prepare('INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)').run(
+      await db.transaction(async (tx) => {
+        await tx.execute('INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)', [
           userId,
           email,
           passwordHash,
-          now
-        );
-        db.prepare('INSERT INTO profiles (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)').run(
+          now,
+        ]);
+        await tx.execute('INSERT INTO profiles (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)', [
           userId,
           name,
           now,
-          now
-        );
-        db.exec('COMMIT');
-      } catch (err) {
-        db.exec('ROLLBACK');
-        throw err;
-      }
+          now,
+        ]);
+      });
 
       const user = { id: userId, email, created_at: now };
-      const profile = getProfile(userId);
+      const profile = await getProfile(userId);
       const token = signToken({ sub: userId, email });
       return sendJson(res, 201, { token, user, profile });
     }
@@ -326,7 +330,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: 'Email and password are required.' });
       }
 
-      const row = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+      const row = await db.queryOne('SELECT * FROM users WHERE LOWER(email) = LOWER(?)', [email]);
       if (!row) {
         return sendJson(res, 401, { error: 'Invalid email or password.' });
       }
@@ -337,16 +341,16 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 401, { error: 'Invalid email or password.' });
       }
 
-      let profile = getProfile(row.id);
+      let profile = await getProfile(row.id);
       if (!profile) {
         const now = new Date().toISOString();
-        db.prepare('INSERT INTO profiles (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)').run(
+        await db.execute('INSERT INTO profiles (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)', [
           row.id,
           email.split('@')[0],
           now,
-          now
-        );
-        profile = getProfile(row.id);
+          now,
+        ]);
+        profile = await getProfile(row.id);
       }
 
       const user = { id: row.id, email: row.email, created_at: row.created_at };
@@ -357,7 +361,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/auth/google') {
       if (!GOOGLE_CLIENT_ID) {
         return sendJson(res, 503, {
-          error: 'Google Sign-In is not configured yet. Add GOOGLE_CLIENT_ID and VITE_GOOGLE_CLIENT_ID in .env and restart the server.',
+          error: 'Google Sign-In is not configured yet. Add GOOGLE_CLIENT_ID in your environment variables and restart.',
         });
       }
 
@@ -387,44 +391,42 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: 'Google account did not return an email address.' });
       }
 
-      let row = db.prepare('SELECT * FROM users WHERE google_id = ? OR email = ?').get(googleId, email);
+      let row = await db.queryOne('SELECT * FROM users WHERE google_id = ? OR LOWER(email) = LOWER(?)', [
+        googleId,
+        email,
+      ]);
       const now = new Date().toISOString();
 
       if (!row) {
         const userId = crypto.randomUUID();
-        db.exec('BEGIN');
-        try {
-          db.prepare('INSERT INTO users (id, email, google_id, created_at) VALUES (?, ?, ?, ?)').run(
+        await db.transaction(async (tx) => {
+          await tx.execute('INSERT INTO users (id, email, google_id, created_at) VALUES (?, ?, ?, ?)', [
             userId,
             email,
             googleId,
-            now
-          );
-          db.prepare('INSERT INTO profiles (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)').run(
+            now,
+          ]);
+          await tx.execute('INSERT INTO profiles (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)', [
             userId,
             displayName,
             now,
-            now
-          );
-          db.exec('COMMIT');
-        } catch (err) {
-          db.exec('ROLLBACK');
-          throw err;
-        }
-        row = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+            now,
+          ]);
+        });
+        row = await db.queryOne('SELECT * FROM users WHERE id = ?', [userId]);
       } else if (!row.google_id) {
-        db.prepare('UPDATE users SET google_id = ? WHERE id = ?').run(googleId, row.id);
+        await db.execute('UPDATE users SET google_id = ? WHERE id = ?', [googleId, row.id]);
       }
 
-      let profile = getProfile(row.id);
+      let profile = await getProfile(row.id);
       if (!profile) {
-        db.prepare('INSERT INTO profiles (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)').run(
+        await db.execute('INSERT INTO profiles (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)', [
           row.id,
           displayName,
           now,
-          now
-        );
-        profile = getProfile(row.id);
+          now,
+        ]);
+        profile = await getProfile(row.id);
       }
 
       const user = { id: row.id, email: row.email, created_at: row.created_at };
@@ -433,9 +435,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && pathname === '/api/auth/me') {
-      const user = getAuthUser(req);
+      const user = await getAuthUser(req);
       if (!user) return sendJson(res, 401, { error: 'Unauthorized' });
-      const profile = getProfile(user.id);
+      const profile = await getProfile(user.id);
       return sendJson(res, 200, { user, profile });
     }
 
@@ -475,38 +477,44 @@ const server = http.createServer(async (req, res) => {
     }
 
     // ---- Protected routes below ----
-    const user = getAuthUser(req);
+    const user = await getAuthUser(req);
     if (!user) {
       return sendJson(res, 401, { error: 'Unauthorized. Please sign in.' });
     }
 
     // Profile
     if (req.method === 'GET' && pathname === '/api/profile') {
-      return sendJson(res, 200, { data: getProfile(user.id) });
+      return sendJson(res, 200, { data: await getProfile(user.id) });
     }
 
     if (req.method === 'PUT' && pathname === '/api/profile') {
       const body = await readJsonBody(req);
+      if (body.height_cm !== undefined && body.height_cm !== null && body.height_cm !== '') {
+        const h = Number(body.height_cm);
+        if (Number.isNaN(h) || h < 100 || h > 250) {
+          return sendJson(res, 400, { error: 'Height must be between 100 cm and 250 cm.' });
+        }
+      }
       if (body.weight_kg !== undefined && body.weight_kg !== null && body.weight_kg !== '') {
         const w = Number(body.weight_kg);
         if (Number.isNaN(w) || w < 20 || w > 300) {
           return sendJson(res, 400, { error: 'Weight must be between 20 kg and 300 kg.' });
         }
       }
-      const existing = getProfile(user.id);
+      const existing = await getProfile(user.id);
       const now = new Date().toISOString();
 
       if (!existing) {
-        db.prepare('INSERT INTO profiles (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)').run(
+        await db.execute('INSERT INTO profiles (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)', [
           user.id,
           body.name || user.email.split('@')[0],
           now,
-          now
-        );
+          now,
+        ]);
       }
 
-      db.prepare(`
-        UPDATE profiles SET
+      await db.execute(
+        `UPDATE profiles SET
           name = COALESCE(?, name),
           age = ?,
           gender = COALESCE(?, gender),
@@ -520,32 +528,34 @@ const server = http.createServer(async (req, res) => {
           carbs_goal = COALESCE(?, carbs_goal),
           fat_goal = COALESCE(?, fat_goal),
           updated_at = ?
-        WHERE id = ?
-      `).run(
-        body.name ?? null,
-        body.age ?? existing?.age ?? null,
-        body.gender ?? null,
-        body.height_cm ?? existing?.height_cm ?? null,
-        body.weight_kg ?? existing?.weight_kg ?? null,
-        body.activity_level ?? null,
-        body.goal ?? null,
-        body.dietary_preference ?? null,
-        body.daily_calorie_goal ?? null,
-        body.protein_goal ?? null,
-        body.carbs_goal ?? null,
-        body.fat_goal ?? null,
-        now,
-        user.id
+        WHERE id = ?`,
+        [
+          body.name ?? null,
+          body.age ?? existing?.age ?? null,
+          body.gender ?? null,
+          body.height_cm ?? existing?.height_cm ?? null,
+          body.weight_kg ?? existing?.weight_kg ?? null,
+          body.activity_level ?? null,
+          body.goal ?? null,
+          body.dietary_preference ?? null,
+          body.daily_calorie_goal ?? null,
+          body.protein_goal ?? null,
+          body.carbs_goal ?? null,
+          body.fat_goal ?? null,
+          now,
+          user.id,
+        ]
       );
 
-      return sendJson(res, 200, { data: getProfile(user.id) });
+      return sendJson(res, 200, { data: await getProfile(user.id) });
     }
 
     // Foods
     if (req.method === 'GET' && pathname === '/api/foods') {
-      const rows = db
-        .prepare('SELECT * FROM foods WHERE is_custom = 0 OR user_id = ? ORDER BY name ASC')
-        .all(user.id);
+      const rows = await db.queryAll(
+        'SELECT * FROM foods WHERE is_custom = 0 OR user_id = ? ORDER BY name ASC',
+        [user.id]
+      );
       return sendJson(res, 200, { data: rows.map(formatFood) });
     }
 
@@ -558,31 +568,31 @@ const server = http.createServer(async (req, res) => {
       const now = new Date().toISOString();
       const tags = Array.isArray(body.dietary_tags) ? body.dietary_tags : [];
 
-      db.prepare(`
-        INSERT INTO foods (id, name, category, calories, protein, carbs, fat, serving_size, dietary_tags, is_custom, user_id, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-      `).run(
-        id,
-        name,
-        body.category || 'other',
-        Number(body.calories) || 0,
-        Number(body.protein) || 0,
-        Number(body.carbs) || 0,
-        Number(body.fat) || 0,
-        String(body.serving_size || '1 serving').trim() || '1 serving',
-        JSON.stringify(tags),
-        user.id,
-        now
+      await db.execute(
+        `INSERT INTO foods (id, name, category, calories, protein, carbs, fat, serving_size, dietary_tags, is_custom, user_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+        [
+          id,
+          name,
+          body.category || 'other',
+          Number(body.calories) || 0,
+          Number(body.protein) || 0,
+          Number(body.carbs) || 0,
+          Number(body.fat) || 0,
+          String(body.serving_size || '1 serving').trim() || '1 serving',
+          JSON.stringify(tags),
+          user.id,
+          now,
+        ]
       );
 
-      const created = db.prepare('SELECT * FROM foods WHERE id = ?').get(id);
+      const created = await db.queryOne('SELECT * FROM foods WHERE id = ?', [id]);
       return sendJson(res, 201, { data: formatFood(created) });
     }
 
     const foodDeleteMatch = pathname.match(/^\/api\/foods\/([^/]+)$/);
     if (req.method === 'DELETE' && foodDeleteMatch) {
-      const foodId = foodDeleteMatch[1];
-      db.prepare('DELETE FROM foods WHERE id = ? AND user_id = ?').run(foodId, user.id);
+      await db.execute('DELETE FROM foods WHERE id = ? AND user_id = ?', [foodDeleteMatch[1], user.id]);
       return sendJson(res, 200, { ok: true });
     }
 
@@ -590,7 +600,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/api/meals') {
       const date = url.searchParams.get('date') || undefined;
       const from = url.searchParams.get('from') || undefined;
-      const meals = getMealsWithItems(user.id, { date, from });
+      const meals = await getMealsWithItems(user.id, { date, from });
       return sendJson(res, 200, { data: meals });
     }
 
@@ -602,110 +612,25 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: 'date and meal_type are required.' });
       }
 
-      const existing = db
-        .prepare('SELECT * FROM meals WHERE user_id = ? AND date = ? AND meal_type = ?')
-        .get(user.id, date, mealType);
+      const existing = await db.queryOne(
+        'SELECT * FROM meals WHERE user_id = ? AND date = ? AND meal_type = ?',
+        [user.id, date, mealType]
+      );
       if (existing) {
         return sendJson(res, 200, { data: existing });
       }
 
       const id = crypto.randomUUID();
       const now = new Date().toISOString();
-      db.prepare('INSERT INTO meals (id, user_id, date, meal_type, name, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
-        id,
-        user.id,
-        date,
-        mealType,
-        body.name ?? null,
-        now
+      await db.execute(
+        'INSERT INTO meals (id, user_id, date, meal_type, name, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        [id, user.id, date, mealType, body.name ?? null, now]
       );
-      const created = db.prepare('SELECT * FROM meals WHERE id = ?').get(id);
+      const created = await db.queryOne('SELECT * FROM meals WHERE id = ?', [id]);
       return sendJson(res, 201, { data: created });
     }
 
-    const addItemMatch = pathname.match(/^\/api\/meals\/([^/]+)\/items$/);
-    if (req.method === 'POST' && addItemMatch) {
-      const mealId = addItemMatch[1];
-      const meal = db.prepare('SELECT id FROM meals WHERE id = ? AND user_id = ?').get(mealId, user.id);
-      if (!meal) return sendJson(res, 404, { error: 'Meal not found.' });
-
-      const body = await readJsonBody(req);
-      const id = crypto.randomUUID();
-      const now = new Date().toISOString();
-      db.prepare('INSERT INTO meal_items (id, meal_id, food_id, quantity, created_at) VALUES (?, ?, ?, ?, ?)').run(
-        id,
-        mealId,
-        body.food_id,
-        Number(body.quantity) || 1,
-        now
-      );
-      const created = db.prepare('SELECT * FROM meal_items WHERE id = ?').get(id);
-      return sendJson(res, 201, { data: created });
-    }
-
-    const mealItemMatch = pathname.match(/^\/api\/meal-items\/([^/]+)$/);
-    if (mealItemMatch) {
-      const itemId = mealItemMatch[1];
-      const owned = db
-        .prepare(
-          'SELECT mi.id FROM meal_items mi JOIN meals m ON m.id = mi.meal_id WHERE mi.id = ? AND m.user_id = ?'
-        )
-        .get(itemId, user.id);
-      if (!owned) return sendJson(res, 404, { error: 'Meal item not found.' });
-
-      if (req.method === 'PATCH') {
-        const body = await readJsonBody(req);
-        db.prepare('UPDATE meal_items SET quantity = ? WHERE id = ?').run(Number(body.quantity) || 1, itemId);
-        return sendJson(res, 200, { ok: true });
-      }
-      if (req.method === 'DELETE') {
-        db.prepare('DELETE FROM meal_items WHERE id = ?').run(itemId);
-        return sendJson(res, 200, { ok: true });
-      }
-    }
-
-    // Weight logs
-    if (req.method === 'GET' && pathname === '/api/weight-logs') {
-      const order = url.searchParams.get('order') === 'desc' ? 'DESC' : 'ASC';
-      const limitParam = url.searchParams.get('limit');
-      let sql = `SELECT * FROM weight_logs WHERE user_id = ? ORDER BY date ${order}`;
-      const rows = limitParam
-        ? db.prepare(`${sql} LIMIT ?`).all(user.id, Number(limitParam))
-        : db.prepare(sql).all(user.id);
-      return sendJson(res, 200, { data: rows });
-    }
-
-    if (req.method === 'POST' && pathname === '/api/weight-logs') {
-      const body = await readJsonBody(req);
-      const date = String(body.date || '').trim();
-      const weightKg = Number(body.weight_kg);
-      if (!date || Number.isNaN(weightKg) || weightKg < 20 || weightKg > 300) {
-        return sendJson(res, 400, { error: 'Please enter a valid weight between 20 kg and 300 kg.' });
-      }
-
-      const existing = db
-        .prepare('SELECT id FROM weight_logs WHERE user_id = ? AND date = ?')
-        .get(user.id, date);
-      if (existing) {
-        db.prepare('UPDATE weight_logs SET weight_kg = ? WHERE id = ?').run(weightKg, existing.id);
-        const updated = db.prepare('SELECT * FROM weight_logs WHERE id = ?').get(existing.id);
-        return sendJson(res, 200, { data: updated });
-      }
-
-      const id = crypto.randomUUID();
-      const now = new Date().toISOString();
-      db.prepare('INSERT INTO weight_logs (id, user_id, date, weight_kg, created_at) VALUES (?, ?, ?, ?, ?)').run(
-        id,
-        user.id,
-        date,
-        weightKg,
-        now
-      );
-      const created = db.prepare('SELECT * FROM weight_logs WHERE id = ?').get(id);
-      return sendJson(res, 201, { data: created });
-    }
-
-    // Quick-log a food/recipe directly to a meal (creates food if needed + adds meal item)
+    // Quick-log a food/recipe directly to a meal
     if (req.method === 'POST' && pathname === '/api/meals/quick-log') {
       const body = await readJsonBody(req);
       const date = String(body.date || new Date().toISOString().split('T')[0]).trim();
@@ -717,115 +642,181 @@ const server = http.createServer(async (req, res) => {
       }
 
       const now = new Date().toISOString();
-      let foodRow = db
-        .prepare('SELECT * FROM foods WHERE user_id = ? AND LOWER(name) = LOWER(?)')
-        .get(user.id, String(f.name).trim());
+      let foodRow = await db.queryOne(
+        'SELECT * FROM foods WHERE user_id = ? AND LOWER(name) = LOWER(?)',
+        [user.id, String(f.name).trim()]
+      );
 
       if (!foodRow) {
         const foodId = crypto.randomUUID();
-        db.prepare(`
-          INSERT INTO foods (id, name, category, calories, protein, carbs, fat, serving_size, dietary_tags, is_custom, user_id, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-        `).run(
-          foodId,
-          String(f.name).trim(),
-          f.category || 'other',
-          Number(f.calories) || 0,
-          Number(f.protein) || 0,
-          Number(f.carbs) || 0,
-          Number(f.fat) || 0,
-          String(f.serving_size || '1 serving').trim() || '1 serving',
-          JSON.stringify(Array.isArray(f.dietary_tags) ? f.dietary_tags : []),
-          user.id,
-          now
+        await db.execute(
+          `INSERT INTO foods (id, name, category, calories, protein, carbs, fat, serving_size, dietary_tags, is_custom, user_id, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+          [
+            foodId,
+            String(f.name).trim(),
+            f.category || 'other',
+            Number(f.calories) || 0,
+            Number(f.protein) || 0,
+            Number(f.carbs) || 0,
+            Number(f.fat) || 0,
+            String(f.serving_size || '1 serving').trim() || '1 serving',
+            JSON.stringify(Array.isArray(f.dietary_tags) ? f.dietary_tags : []),
+            user.id,
+            now,
+          ]
         );
-        foodRow = db.prepare('SELECT * FROM foods WHERE id = ?').get(foodId);
+        foodRow = await db.queryOne('SELECT * FROM foods WHERE id = ?', [foodId]);
       }
 
-      let mealRow = db
-        .prepare('SELECT * FROM meals WHERE user_id = ? AND date = ? AND meal_type = ?')
-        .get(user.id, date, mealType);
+      let mealRow = await db.queryOne(
+        'SELECT * FROM meals WHERE user_id = ? AND date = ? AND meal_type = ?',
+        [user.id, date, mealType]
+      );
       if (!mealRow) {
         const mealId = crypto.randomUUID();
-        db.prepare('INSERT INTO meals (id, user_id, date, meal_type, name, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
-          mealId,
-          user.id,
-          date,
-          mealType,
-          null,
-          now
+        await db.execute(
+          'INSERT INTO meals (id, user_id, date, meal_type, name, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+          [mealId, user.id, date, mealType, null, now]
         );
-        mealRow = db.prepare('SELECT * FROM meals WHERE id = ?').get(mealId);
+        mealRow = await db.queryOne('SELECT * FROM meals WHERE id = ?', [mealId]);
       }
 
       const itemId = crypto.randomUUID();
-      db.prepare('INSERT INTO meal_items (id, meal_id, food_id, quantity, created_at) VALUES (?, ?, ?, ?, ?)').run(
-        itemId,
-        mealRow.id,
-        foodRow.id,
-        quantity,
-        now
+      await db.execute(
+        'INSERT INTO meal_items (id, meal_id, food_id, quantity, created_at) VALUES (?, ?, ?, ?, ?)',
+        [itemId, mealRow.id, foodRow.id, quantity, now]
       );
 
       return sendJson(res, 201, { ok: true, meal_id: mealRow.id, food_id: foodRow.id, item_id: itemId });
     }
 
+    const addItemMatch = pathname.match(/^\/api\/meals\/([^/]+)\/items$/);
+    if (req.method === 'POST' && addItemMatch) {
+      const mealId = addItemMatch[1];
+      const meal = await db.queryOne('SELECT id FROM meals WHERE id = ? AND user_id = ?', [mealId, user.id]);
+      if (!meal) return sendJson(res, 404, { error: 'Meal not found.' });
+
+      const body = await readJsonBody(req);
+      const id = crypto.randomUUID();
+      const now = new Date().toISOString();
+      await db.execute(
+        'INSERT INTO meal_items (id, meal_id, food_id, quantity, created_at) VALUES (?, ?, ?, ?, ?)',
+        [id, mealId, body.food_id, Number(body.quantity) || 1, now]
+      );
+      const created = await db.queryOne('SELECT * FROM meal_items WHERE id = ?', [id]);
+      return sendJson(res, 201, { data: created });
+    }
+
+    const mealItemMatch = pathname.match(/^\/api\/meal-items\/([^/]+)$/);
+    if (mealItemMatch) {
+      const itemId = mealItemMatch[1];
+      const owned = await db.queryOne(
+        'SELECT mi.id FROM meal_items mi JOIN meals m ON m.id = mi.meal_id WHERE mi.id = ? AND m.user_id = ?',
+        [itemId, user.id]
+      );
+      if (!owned) return sendJson(res, 404, { error: 'Meal item not found.' });
+
+      if (req.method === 'PATCH') {
+        const body = await readJsonBody(req);
+        await db.execute('UPDATE meal_items SET quantity = ? WHERE id = ?', [Number(body.quantity) || 1, itemId]);
+        return sendJson(res, 200, { ok: true });
+      }
+      if (req.method === 'DELETE') {
+        await db.execute('DELETE FROM meal_items WHERE id = ?', [itemId]);
+        return sendJson(res, 200, { ok: true });
+      }
+    }
+
+    // Weight logs
+    if (req.method === 'GET' && pathname === '/api/weight-logs') {
+      const order = url.searchParams.get('order') === 'desc' ? 'DESC' : 'ASC';
+      const limitParam = url.searchParams.get('limit');
+      const rows = limitParam
+        ? await db.queryAll(`SELECT * FROM weight_logs WHERE user_id = ? ORDER BY date ${order} LIMIT ?`, [
+            user.id,
+            Number(limitParam),
+          ])
+        : await db.queryAll(`SELECT * FROM weight_logs WHERE user_id = ? ORDER BY date ${order}`, [user.id]);
+      return sendJson(res, 200, { data: rows });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/weight-logs') {
+      const body = await readJsonBody(req);
+      const date = String(body.date || '').trim();
+      const weightKg = Number(body.weight_kg);
+      if (!date || Number.isNaN(weightKg) || weightKg < 20 || weightKg > 300) {
+        return sendJson(res, 400, { error: 'Please enter a valid weight between 20 kg and 300 kg.' });
+      }
+
+      const existing = await db.queryOne('SELECT id FROM weight_logs WHERE user_id = ? AND date = ?', [
+        user.id,
+        date,
+      ]);
+      if (existing) {
+        await db.execute('UPDATE weight_logs SET weight_kg = ? WHERE id = ?', [weightKg, existing.id]);
+        const updated = await db.queryOne('SELECT * FROM weight_logs WHERE id = ?', [existing.id]);
+        return sendJson(res, 200, { data: updated });
+      }
+
+      const id = crypto.randomUUID();
+      const now = new Date().toISOString();
+      await db.execute(
+        'INSERT INTO weight_logs (id, user_id, date, weight_kg, created_at) VALUES (?, ?, ?, ?, ?)',
+        [id, user.id, date, weightKg, now]
+      );
+      const created = await db.queryOne('SELECT * FROM weight_logs WHERE id = ?', [id]);
+      return sendJson(res, 201, { data: created });
+    }
+
     // Water logs
     if (req.method === 'GET' && pathname === '/api/water') {
       const date = url.searchParams.get('date') || new Date().toISOString().split('T')[0];
-      const row = db
-        .prepare('SELECT * FROM water_logs WHERE user_id = ? AND date = ?')
-        .get(user.id, date);
+      const row = await db.queryOne('SELECT * FROM water_logs WHERE user_id = ? AND date = ?', [user.id, date]);
       return sendJson(res, 200, { data: row || { date, amount_ml: 0 } });
     }
 
     if (req.method === 'POST' && pathname === '/api/water') {
       const body = await readJsonBody(req);
       const date = String(body.date || new Date().toISOString().split('T')[0]).trim();
-      const existing = db
-        .prepare('SELECT * FROM water_logs WHERE user_id = ? AND date = ?')
-        .get(user.id, date);
+      const existing = await db.queryOne('SELECT * FROM water_logs WHERE user_id = ? AND date = ?', [user.id, date]);
       const now = new Date().toISOString();
 
       let nextAmount;
       if (typeof body.delta_ml === 'number') {
-        nextAmount = Math.max(0, (existing?.amount_ml || 0) + body.delta_ml);
+        nextAmount = Math.max(0, (Number(existing?.amount_ml) || 0) + body.delta_ml);
       } else {
         nextAmount = Math.max(0, Number(body.amount_ml) || 0);
       }
 
       if (existing) {
-        db.prepare('UPDATE water_logs SET amount_ml = ?, updated_at = ? WHERE id = ?').run(
+        await db.execute('UPDATE water_logs SET amount_ml = ?, updated_at = ? WHERE id = ?', [
           nextAmount,
           now,
-          existing.id
-        );
+          existing.id,
+        ]);
       } else {
-        db.prepare('INSERT INTO water_logs (id, user_id, date, amount_ml, updated_at) VALUES (?, ?, ?, ?, ?)').run(
-          crypto.randomUUID(),
-          user.id,
-          date,
-          nextAmount,
-          now
+        await db.execute(
+          'INSERT INTO water_logs (id, user_id, date, amount_ml, updated_at) VALUES (?, ?, ?, ?, ?)',
+          [crypto.randomUUID(), user.id, date, nextAmount, now]
         );
       }
-      const updated = db.prepare('SELECT * FROM water_logs WHERE user_id = ? AND date = ?').get(user.id, date);
+      const updated = await db.queryOne('SELECT * FROM water_logs WHERE user_id = ? AND date = ?', [user.id, date]);
       return sendJson(res, 200, { data: updated });
     }
 
     // Favorite recipes
     if (req.method === 'GET' && pathname === '/api/favorites') {
-      const rows = db
-        .prepare('SELECT * FROM favorite_recipes WHERE user_id = ? ORDER BY created_at DESC')
-        .all(user.id)
-        .map((r) => ({
-          ...r,
-          readyInMinutes: r.ready_in_minutes,
-          sourceUrl: r.source_url || '',
-          dietary_tags: JSON.parse(r.dietary_tags || '[]'),
-          ingredients: JSON.parse(r.ingredients || '[]'),
-          steps: JSON.parse(r.steps || '[]'),
-        }));
+      const rows = (
+        await db.queryAll('SELECT * FROM favorite_recipes WHERE user_id = ? ORDER BY created_at DESC', [user.id])
+      ).map((r) => ({
+        ...r,
+        readyInMinutes: r.ready_in_minutes,
+        sourceUrl: r.source_url || '',
+        dietary_tags: JSON.parse(r.dietary_tags || '[]'),
+        ingredients: JSON.parse(r.ingredients || '[]'),
+        steps: JSON.parse(r.steps || '[]'),
+      }));
       return sendJson(res, 200, { data: rows });
     }
 
@@ -835,9 +826,10 @@ const server = http.createServer(async (req, res) => {
       if (!name) return sendJson(res, 400, { error: 'Recipe name is required.' });
 
       const existing = body.spoonacular_id
-        ? db
-            .prepare('SELECT id FROM favorite_recipes WHERE user_id = ? AND spoonacular_id = ?')
-            .get(user.id, body.spoonacular_id)
+        ? await db.queryOne('SELECT id FROM favorite_recipes WHERE user_id = ? AND spoonacular_id = ?', [
+            user.id,
+            body.spoonacular_id,
+          ])
         : null;
       if (existing) {
         return sendJson(res, 200, { data: existing });
@@ -845,44 +837,46 @@ const server = http.createServer(async (req, res) => {
 
       const id = crypto.randomUUID();
       const now = new Date().toISOString();
-      db.prepare(`
-        INSERT INTO favorite_recipes (
+      await db.execute(
+        `INSERT INTO favorite_recipes (
           id, user_id, spoonacular_id, name, image, calories, protein, carbs, fat,
           serving_size, ready_in_minutes, dietary_tags, ingredients, steps, source_url, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        id,
-        user.id,
-        body.spoonacular_id ?? null,
-        name,
-        body.image || '',
-        Number(body.calories) || 0,
-        Number(body.protein) || 0,
-        Number(body.carbs) || 0,
-        Number(body.fat) || 0,
-        String(body.serving_size || '1 serving'),
-        body.readyInMinutes ?? null,
-        JSON.stringify(Array.isArray(body.dietary_tags) ? body.dietary_tags : []),
-        JSON.stringify(Array.isArray(body.ingredients) ? body.ingredients : []),
-        JSON.stringify(Array.isArray(body.steps) ? body.steps : []),
-        body.sourceUrl || '',
-        now
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          id,
+          user.id,
+          body.spoonacular_id ?? null,
+          name,
+          body.image || '',
+          Number(body.calories) || 0,
+          Number(body.protein) || 0,
+          Number(body.carbs) || 0,
+          Number(body.fat) || 0,
+          String(body.serving_size || '1 serving'),
+          body.readyInMinutes ?? null,
+          JSON.stringify(Array.isArray(body.dietary_tags) ? body.dietary_tags : []),
+          JSON.stringify(Array.isArray(body.ingredients) ? body.ingredients : []),
+          JSON.stringify(Array.isArray(body.steps) ? body.steps : []),
+          body.sourceUrl || '',
+          now,
+        ]
       );
       return sendJson(res, 201, { data: { id } });
     }
 
     const favDeleteMatch = pathname.match(/^\/api\/favorites\/([^/]+)$/);
     if (req.method === 'DELETE' && favDeleteMatch) {
-      db.prepare('DELETE FROM favorite_recipes WHERE id = ? AND user_id = ?').run(favDeleteMatch[1], user.id);
+      await db.execute('DELETE FROM favorite_recipes WHERE id = ? AND user_id = ?', [favDeleteMatch[1], user.id]);
       return sendJson(res, 200, { ok: true });
     }
 
     // Grocery list
     if (req.method === 'GET' && pathname === '/api/grocery') {
-      const rows = db
-        .prepare('SELECT * FROM grocery_items WHERE user_id = ? ORDER BY checked ASC, created_at DESC')
-        .all(user.id)
-        .map((r) => ({ ...r, checked: Boolean(r.checked) }));
+      const rows = (
+        await db.queryAll('SELECT * FROM grocery_items WHERE user_id = ? ORDER BY checked ASC, created_at DESC', [
+          user.id,
+        ])
+      ).map((r) => ({ ...r, checked: Boolean(r.checked) }));
       return sendJson(res, 200, { data: rows });
     }
 
@@ -896,20 +890,20 @@ const server = http.createServer(async (req, res) => {
       if (items.length === 0) return sendJson(res, 400, { error: 'At least one grocery item is required.' });
 
       const now = new Date().toISOString();
-      const insertStmt = db.prepare(
-        'INSERT INTO grocery_items (id, user_id, name, checked, created_at) VALUES (?, ?, ?, 0, ?)'
-      );
       for (const item of items) {
-        insertStmt.run(crypto.randomUUID(), user.id, item, now);
+        await db.execute(
+          'INSERT INTO grocery_items (id, user_id, name, checked, created_at) VALUES (?, ?, ?, 0, ?)',
+          [crypto.randomUUID(), user.id, item, now]
+        );
       }
       return sendJson(res, 201, { ok: true, added: items.length });
     }
 
     if (req.method === 'DELETE' && pathname === '/api/grocery') {
       if (url.searchParams.get('checked') === 'true') {
-        db.prepare('DELETE FROM grocery_items WHERE user_id = ? AND checked = 1').run(user.id);
+        await db.execute('DELETE FROM grocery_items WHERE user_id = ? AND checked = 1', [user.id]);
       } else {
-        db.prepare('DELETE FROM grocery_items WHERE user_id = ?').run(user.id);
+        await db.execute('DELETE FROM grocery_items WHERE user_id = ?', [user.id]);
       }
       return sendJson(res, 200, { ok: true });
     }
@@ -919,15 +913,15 @@ const server = http.createServer(async (req, res) => {
       const gId = groceryMatch[1];
       if (req.method === 'PATCH') {
         const body = await readJsonBody(req);
-        db.prepare('UPDATE grocery_items SET checked = ? WHERE id = ? AND user_id = ?').run(
+        await db.execute('UPDATE grocery_items SET checked = ? WHERE id = ? AND user_id = ?', [
           body.checked ? 1 : 0,
           gId,
-          user.id
-        );
+          user.id,
+        ]);
         return sendJson(res, 200, { ok: true });
       }
       if (req.method === 'DELETE') {
-        db.prepare('DELETE FROM grocery_items WHERE id = ? AND user_id = ?').run(gId, user.id);
+        await db.execute('DELETE FROM grocery_items WHERE id = ? AND user_id = ?', [gId, user.id]);
         return sendJson(res, 200, { ok: true });
       }
     }
@@ -1023,10 +1017,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (!GEMINI_API_KEY) {
-        return sendJson(res, 200, {
-          configured: false,
-          reply: null,
-        });
+        return sendJson(res, 200, { configured: false, reply: null });
       }
 
       if (!checkAiRateLimit(user.id)) {
@@ -1038,7 +1029,7 @@ const server = http.createServer(async (req, res) => {
         });
       }
 
-      const profile = getProfile(user.id);
+      const profile = await getProfile(user.id);
       const today = new Date().toISOString().split('T')[0];
       const cacheKey = `${user.id}:${today}:${message.toLowerCase()}`;
       const cached = aiResponseCache.get(cacheKey);
@@ -1046,7 +1037,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { configured: true, reply: cached.reply, provider: 'gemini', cached: true });
       }
 
-      const todayMeals = getMealsWithItems(user.id, { date: today });
+      const todayMeals = await getMealsWithItems(user.id, { date: today });
       const todayTotals = todayMeals.reduce(
         (acc, meal) => {
           meal.meal_items.forEach((item) => {
@@ -1061,12 +1052,14 @@ const server = http.createServer(async (req, res) => {
         },
         { calories: 0, protein: 0, carbs: 0, fat: 0, items: [] }
       );
-      const waterRow = db
-        .prepare('SELECT amount_ml FROM water_logs WHERE user_id = ? AND date = ?')
-        .get(user.id, today);
-      const latestWeightRow = db
-        .prepare('SELECT weight_kg, date FROM weight_logs WHERE user_id = ? ORDER BY date DESC LIMIT 1')
-        .get(user.id);
+      const waterRow = await db.queryOne('SELECT amount_ml FROM water_logs WHERE user_id = ? AND date = ?', [
+        user.id,
+        today,
+      ]);
+      const latestWeightRow = await db.queryOne(
+        'SELECT weight_kg, date FROM weight_logs WHERE user_id = ? ORDER BY date DESC LIMIT 1',
+        [user.id]
+      );
 
       const remCal = profile ? Math.round(profile.daily_calorie_goal - todayTotals.calories) : null;
       const remProt = profile ? Math.round(profile.protein_goal - todayTotals.protein) : null;
@@ -1271,7 +1264,7 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`BeFit server running at http://${HOST}:${PORT}`);
-  console.log(`SQLite database: ${DB_PATH}`);
+  console.log(`Database driver: ${db.driver} (${db.target})`);
   console.log(`Static frontend dist/: ${fs.existsSync(DIST_DIR) ? 'ready' : 'not built'}`);
   console.log(`Google OAuth configured: ${Boolean(GOOGLE_CLIENT_ID)}`);
   console.log(`Gemini API configured: ${Boolean(GEMINI_API_KEY)}`);
