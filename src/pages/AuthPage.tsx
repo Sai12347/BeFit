@@ -27,7 +27,7 @@ declare global {
   }
 }
 
-const GOOGLE_CLIENT_ID = (import.meta.env.VITE_GOOGLE_CLIENT_ID || '').trim();
+const BUILD_GOOGLE_CLIENT_ID = (import.meta.env.VITE_GOOGLE_CLIENT_ID || '').trim();
 
 export function AuthPage() {
   const { signIn, signUp, signInWithGoogle } = useAuth();
@@ -37,17 +37,30 @@ export function AuthPage() {
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [googleClientId, setGoogleClientId] = useState(BUILD_GOOGLE_CLIENT_ID);
   const googleBtnRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!GOOGLE_CLIENT_ID || !googleBtnRef.current) return;
+    if (BUILD_GOOGLE_CLIENT_ID) return;
+    fetch('/api/config')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((cfg) => {
+        if (cfg?.googleClientId) {
+          setGoogleClientId(String(cfg.googleClientId).trim());
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!googleClientId || !googleBtnRef.current) return;
 
     let cancelled = false;
     const initGoogle = () => {
       if (cancelled || !window.google?.accounts?.id || !googleBtnRef.current) return false;
       googleBtnRef.current.innerHTML = '';
       window.google.accounts.id.initialize({
-        client_id: GOOGLE_CLIENT_ID,
+        client_id: googleClientId,
         callback: async (response) => {
           if (!response.credential) {
             setError('Google sign-in did not return a credential.');
@@ -87,7 +100,7 @@ export function AuthPage() {
     return () => {
       cancelled = true;
     };
-  }, [mode, signInWithGoogle]);
+  }, [mode, googleClientId, signInWithGoogle]);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -211,7 +224,7 @@ export function AuthPage() {
           </div>
 
           {/* Google Sign-In */}
-          {GOOGLE_CLIENT_ID ? (
+          {googleClientId ? (
             <div ref={googleBtnRef} className="flex justify-center" />
           ) : (
             <button

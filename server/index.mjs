@@ -32,6 +32,8 @@ function loadEnv() {
 loadEnv();
 
 const PORT = Number(process.env.PORT || 4000);
+const HOST = process.env.HOST || '0.0.0.0';
+const DIST_DIR = path.join(ROOT_DIR, 'dist');
 const JWT_SECRET = process.env.JWT_SECRET || 'befit-local-dev-secret';
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || process.env.VITE_GOOGLE_CLIENT_ID || '';
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || '';
@@ -235,6 +237,14 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    if (req.method === 'GET' && pathname === '/api/config') {
+      return sendJson(res, 200, {
+        googleClientId: GOOGLE_CLIENT_ID || null,
+        geminiConfigured: Boolean(GEMINI_API_KEY),
+        spoonacularConfigured: Boolean(SPOONACULAR_API_KEY),
+      });
+    }
+
     // ---- Auth routes ----
 
     if (req.method === 'POST' && pathname === '/api/auth/register') {
@@ -408,6 +418,41 @@ const server = http.createServer(async (req, res) => {
       if (!user) return sendJson(res, 401, { error: 'Unauthorized' });
       const profile = getProfile(user.id);
       return sendJson(res, 200, { user, profile });
+    }
+
+    // Serve built frontend static files in production (non-/api routes)
+    if (!pathname.startsWith('/api/')) {
+      if (fs.existsSync(DIST_DIR)) {
+        const mimeTypes = {
+          '.html': 'text/html; charset=utf-8',
+          '.js': 'application/javascript; charset=utf-8',
+          '.css': 'text/css; charset=utf-8',
+          '.svg': 'image/svg+xml',
+          '.png': 'image/png',
+          '.jpg': 'image/jpeg',
+          '.jpeg': 'image/jpeg',
+          '.webp': 'image/webp',
+          '.ico': 'image/x-icon',
+          '.json': 'application/json; charset=utf-8',
+          '.woff2': 'font/woff2',
+        };
+
+        const safeRel = path.normalize(pathname).replace(/^(\.\.[/\\])+/, '').replace(/^[/\\]+/, '');
+        const candidatePath = path.join(DIST_DIR, safeRel);
+
+        if (safeRel && candidatePath.startsWith(DIST_DIR) && fs.existsSync(candidatePath) && fs.statSync(candidatePath).isFile()) {
+          const ext = path.extname(candidatePath).toLowerCase();
+          res.writeHead(200, { 'Content-Type': mimeTypes[ext] || 'application/octet-stream' });
+          return fs.createReadStream(candidatePath).pipe(res);
+        }
+
+        const indexPath = path.join(DIST_DIR, 'index.html');
+        if (fs.existsSync(indexPath)) {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          return fs.createReadStream(indexPath).pipe(res);
+        }
+      }
+      return sendJson(res, 404, { error: 'Frontend build not found. Run npm run build first.' });
     }
 
     // ---- Protected routes below ----
@@ -1163,9 +1208,10 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`BeFit API server running at http://127.0.0.1:${PORT}`);
+server.listen(PORT, HOST, () => {
+  console.log(`BeFit server running at http://${HOST}:${PORT}`);
   console.log(`SQLite database: ${DB_PATH}`);
+  console.log(`Static frontend dist/: ${fs.existsSync(DIST_DIR) ? 'ready' : 'not built'}`);
   console.log(`Google OAuth configured: ${Boolean(GOOGLE_CLIENT_ID)}`);
   console.log(`Gemini API configured: ${Boolean(GEMINI_API_KEY)}`);
   console.log(`Spoonacular API configured: ${Boolean(SPOONACULAR_API_KEY)}`);
