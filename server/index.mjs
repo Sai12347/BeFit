@@ -513,6 +513,13 @@ const server = http.createServer(async (req, res) => {
         ]);
       }
 
+      const completedFlag =
+        body.onboarding_completed !== undefined
+          ? body.onboarding_completed
+            ? 1
+            : 0
+          : existing?.onboarding_completed || (body.weight_kg && body.height_cm && body.age ? 1 : 0);
+
       await db.execute(
         `UPDATE profiles SET
           name = COALESCE(?, name),
@@ -527,6 +534,7 @@ const server = http.createServer(async (req, res) => {
           protein_goal = COALESCE(?, protein_goal),
           carbs_goal = COALESCE(?, carbs_goal),
           fat_goal = COALESCE(?, fat_goal),
+          onboarding_completed = ?,
           updated_at = ?
         WHERE id = ?`,
         [
@@ -542,6 +550,7 @@ const server = http.createServer(async (req, res) => {
           body.protein_goal ?? null,
           body.carbs_goal ?? null,
           body.fat_goal ?? null,
+          completedFlag,
           now,
           user.id,
         ]

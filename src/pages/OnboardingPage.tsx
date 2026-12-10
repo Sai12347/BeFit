@@ -31,6 +31,7 @@ export function OnboardingPage() {
   const navigate = useNavigate();
   const [step, setStep] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const [name, setName] = useState(profile?.name ?? '');
   const [age, setAge] = useState('');
@@ -71,6 +72,7 @@ export function OnboardingPage() {
 
   async function handleFinish() {
     setSaving(true);
+    setSaveError(null);
 
     await apiRequest('/api/weight-logs', {
       method: 'POST',
@@ -95,13 +97,14 @@ export function OnboardingPage() {
         protein_goal: calculatedMacros.protein,
         carbs_goal: calculatedMacros.carbs,
         fat_goal: calculatedMacros.fat,
+        onboarding_completed: true,
       }),
     });
 
     setSaving(false);
 
     if (error) {
-      console.error('Profile update error:', error);
+      setSaveError(error);
     } else {
       await refreshProfile();
       navigate('/dashboard');
@@ -382,6 +385,12 @@ export function OnboardingPage() {
                   This is a starting recommendation. You can adjust your goals anytime in your Profile settings.
                 </p>
               </div>
+            </div>
+          )}
+
+          {saveError && (
+            <div className="bg-red-50 text-red-600 text-sm rounded-xl px-4 py-3 mt-4">
+              {saveError}
             </div>
           )}
 

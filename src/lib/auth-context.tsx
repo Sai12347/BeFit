@@ -136,7 +136,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const needsOnboarding =
     !loading &&
     !!user &&
-    (!profile || !profile.weight_kg || !profile.height_cm || !profile.age);
+    (!profile || (!profile.onboarding_completed && (!profile.weight_kg || !profile.height_cm || !profile.age)));
 
   return (
     <AuthContext.Provider

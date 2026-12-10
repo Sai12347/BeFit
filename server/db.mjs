@@ -32,6 +32,7 @@ const SCHEMA_STATEMENTS = [
     protein_goal INTEGER NOT NULL DEFAULT 150,
     carbs_goal INTEGER NOT NULL DEFAULT 200,
     fat_goal INTEGER NOT NULL DEFAULT 65,
+    onboarding_completed INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   )`,
@@ -125,6 +126,11 @@ export async function initDatabase({ databaseUrl = process.env.DATABASE_URL, dbP
     for (const stmt of SCHEMA_STATEMENTS) {
       await pool.query(stmt);
     }
+    try {
+      await pool.query('ALTER TABLE profiles ADD COLUMN IF NOT EXISTS onboarding_completed INTEGER NOT NULL DEFAULT 0');
+    } catch {
+      // already exists
+    }
 
     return {
       driver: 'postgres',
@@ -178,6 +184,11 @@ export async function initDatabase({ databaseUrl = process.env.DATABASE_URL, dbP
 
   for (const stmt of SCHEMA_STATEMENTS) {
     sqlite.exec(stmt);
+  }
+  try {
+    sqlite.exec('ALTER TABLE profiles ADD COLUMN onboarding_completed INTEGER NOT NULL DEFAULT 0');
+  } catch {
+    // already exists
   }
 
   return {
