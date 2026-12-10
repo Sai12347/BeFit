@@ -34,6 +34,7 @@ export function AuthPage() {
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -105,6 +106,12 @@ export function AuthPage() {
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
+
+    if (mode === 'signup' && password !== confirmPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
+
     setLoading(true);
 
     const result =
@@ -195,6 +202,26 @@ export function AuthPage() {
               </div>
             </div>
 
+            {mode === 'signup' && (
+              <div>
+                <label className="block text-sm font-medium text-neutral-700 mb-1.5">
+                  Confirm Password
+                </label>
+                <div className="relative">
+                  <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-5 h-5 text-neutral-400" />
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="input-field pl-11"
+                  />
+                </div>
+              </div>
+            )}
+
             {error && (
               <div className="bg-red-50 text-red-600 text-sm rounded-xl px-4 py-3 animate-slide-up">
                 {error}
@@ -252,6 +279,7 @@ export function AuthPage() {
               type="button"
               onClick={() => {
                 setMode(mode === 'signin' ? 'signup' : 'signin');
+                setConfirmPassword('');
                 setError(null);
               }}
               className="text-primary-600 font-semibold hover:text-primary-700 transition-colors"
