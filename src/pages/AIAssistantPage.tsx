@@ -4,12 +4,14 @@ import { apiRequest } from '@/lib/api';
 import { generateResponse, QUICK_PROMPTS, ChatMessage } from '@/lib/ai-engine';
 import { Recipe, MEAL_TYPE_LABELS, MEAL_TYPE_ICONS } from '@/lib/recipes';
 import { goalLabel } from '@/types';
-import { Sparkles, Send, ChefHat, Clock, Flame, Dumbbell, ChevronDown, ChevronUp, X } from 'lucide-react';
+import { Sparkles, Send, ChefHat, Clock, Flame, Dumbbell, ChevronDown, ChevronUp, X, ShoppingBag } from 'lucide-react';
 
 export function AIAssistantPage() {
   const { profile } = useAuth();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
+  const [kitchenItems, setKitchenItems] = useState('');
+  const [showKitchenBar, setShowKitchenBar] = useState(false);
   const [thinking, setThinking] = useState(false);
   const [expandedRecipe, setExpandedRecipe] = useState<string | null>(null);
   const [selectedRecipe, setSelectedRecipe] = useState<Recipe | null>(null);
@@ -20,7 +22,7 @@ export function AIAssistantPage() {
       setMessages([
         {
           role: 'assistant',
-          content: `Hi! I'm your BeFit AI nutrition assistant. I can recommend meals, find recipes, and give you personalized tips for your ${goalLabel(profile.goal)} goal. What would you like help with today?`,
+          content: `Hi! I'm your BeFit AI nutrition coach. Tell me what ingredients you have in your kitchen (or click "What's in My Kitchen?" above), and I'll build a balanced meal for your ${goalLabel(profile.goal)} goal—checking if it's over or under your diet plan and suggesting easy nearby store items if anything is missing!`,
         },
       ]);
     }
@@ -101,22 +103,65 @@ export function AIAssistantPage() {
   return (
     <div className="flex flex-col h-[calc(100vh-8rem)] md:h-[calc(100vh-8rem)] animate-fade-in">
       {/* Header */}
-      <div className="flex items-center gap-3 mb-4">
-        <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-primary-500 to-primary-700 flex items-center justify-center">
-          <Sparkles className="w-6 h-6 text-white" />
-        </div>
-        <div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <h1 className="text-xl md:text-2xl font-display font-bold text-neutral-800">AI Nutrition Assistant</h1>
-            <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-primary-50 text-primary-700 border border-primary-100">
-              Context-Aware · Gemini
-            </span>
+      <div className="flex items-center justify-between gap-3 mb-3 flex-wrap">
+        <div className="flex items-center gap-3">
+          <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-primary-500 to-primary-700 flex items-center justify-center">
+            <Sparkles className="w-6 h-6 text-white" />
           </div>
-          <p className="text-sm text-neutral-500">
-            Tailored to your {goalLabel(profile.goal)} goal &amp; today's logged meals
-          </p>
+          <div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h1 className="text-xl md:text-2xl font-display font-bold text-neutral-800">AI Nutrition Assistant</h1>
+              <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-primary-50 text-primary-700 border border-primary-100">
+                Context-Aware · Gemini
+              </span>
+            </div>
+            <p className="text-sm text-neutral-500">
+              Tailored to your {goalLabel(profile.goal)} goal &amp; today's logged meals
+            </p>
+          </div>
         </div>
+        <button
+          onClick={() => setShowKitchenBar((prev) => !prev)}
+          className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-colors ${
+            showKitchenBar
+              ? 'bg-primary-600 text-white border-primary-600'
+              : 'bg-white text-primary-700 border-primary-200 hover:bg-primary-50'
+          }`}
+        >
+          <ShoppingBag className="w-4 h-4" /> What's in My Kitchen?
+        </button>
       </div>
+
+      {/* Kitchen items matcher bar */}
+      {showKitchenBar && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!kitchenItems.trim() || thinking) return;
+            const prompt = `I currently have these items at home: ${kitchenItems.trim()}. Please suggest a balanced meal using what I have, tell me if it exceeds or is lower than my remaining daily diet plan (calories, protein, carbs, fat), and suggest affordable items I can buy from a nearby store if anything is missing or unbalanced.`;
+            handleSend(prompt);
+            setKitchenItems('');
+            setShowKitchenBar(false);
+          }}
+          className="card p-3.5 mb-3 bg-primary-50/50 border-primary-100 flex flex-col sm:flex-row gap-2 animate-fade-in"
+        >
+          <input
+            type="text"
+            value={kitchenItems}
+            onChange={(e) => setKitchenItems(e.target.value)}
+            placeholder="List items you have (e.g. eggs, rice, spinach, curd, banana)..."
+            className="input-field bg-white flex-1 py-2 text-sm"
+            autoFocus
+          />
+          <button
+            type="submit"
+            disabled={!kitchenItems.trim() || thinking}
+            className="btn-primary text-xs py-2 px-4 whitespace-nowrap"
+          >
+            Build Balanced Meal
+          </button>
+        </form>
+      )}
 
       {/* Chat area */}
       <div className="flex-1 overflow-y-auto card p-4 md:p-6 mb-4 space-y-4">

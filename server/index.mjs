@@ -1072,22 +1072,39 @@ const server = http.createServer(async (req, res) => {
 
       const remCal = profile ? Math.round(profile.daily_calorie_goal - todayTotals.calories) : null;
       const remProt = profile ? Math.round(profile.protein_goal - todayTotals.protein) : null;
+      const remCarbs = profile ? Math.round(profile.carbs_goal - todayTotals.carbs) : null;
+      const remFat = profile ? Math.round(profile.fat_goal - todayTotals.fat) : null;
+
+      const userFoods = await db.queryAll('SELECT name FROM foods WHERE user_id = ? LIMIT 15', [user.id]);
+      const groceryRows = await db.queryAll(
+        'SELECT name FROM grocery_items WHERE user_id = ? AND checked = 0 LIMIT 15',
+        [user.id]
+      );
 
       const systemPrompt = [
-        'You are BeFit AI, a helpful, concise personal nutrition and diet coach inside the BeFit app.',
+        'You are BeFit AI, a practical, friendly personal nutrition and diet coach inside the BeFit app.',
         profile
           ? `User profile: Name=${profile.name || 'User'}, Goal=${profile.goal}, Dietary preference=${profile.dietary_preference}, Daily targets: ${profile.daily_calorie_goal} kcal, ${profile.protein_goal}g protein, ${profile.carbs_goal}g carbs, ${profile.fat_goal}g fat.`
           : 'User profile is not completed yet.',
         `Today (${today}) intake so far: ${Math.round(todayTotals.calories)} kcal, ${Math.round(todayTotals.protein)}g protein, ${Math.round(todayTotals.carbs)}g carbs, ${Math.round(todayTotals.fat)}g fat. Logged items: ${todayTotals.items.length ? todayTotals.items.join(', ') : 'none yet'}.`,
-        remCal !== null ? `Remaining today: ${remCal} kcal, ${remProt}g protein.` : '',
+        remCal !== null
+          ? `Remaining budget today: ${remCal} kcal, ${remProt}g protein, ${remCarbs}g carbs, ${remFat}g fat.`
+          : '',
         `Water logged today: ${waterRow?.amount_ml ?? 0} ml.`,
         latestWeightRow ? `Latest logged weight: ${latestWeightRow.weight_kg} kg (${latestWeightRow.date}).` : '',
-        'Give practical, tailored meal ideas, diet adjustments based on remaining macros, nutrition advice, and recipes. Keep responses concise and well-structured.',
+        userFoods.length ? `User's saved foods: ${userFoods.map((f) => f.name).join(', ')}.` : '',
+        groceryRows.length ? `Pending grocery list items: ${groceryRows.map((g) => g.name).join(', ')}.` : '',
+        'IMPORTANT MEAL SUGGESTION RULES:',
+        '1. Ingredient Availability Check: Whenever you suggest a meal/recipe, clearly list the ingredients needed and ask if the user has those items available.',
+        '2. Missing Items / Kitchen-Based Suggestions: If the user says they do not have the recipe items, ask them what ingredients they currently have at home. Once they list their available items, create a balanced meal using those items.',
+        '3. Diet Plan Budget Comparison (Over / Under): Always compare the suggested meal or user-provided items against their remaining daily diet plan (calories, protein, carbs, fat). Explicitly state if it EXCEEDS or is LOWER than their plan (with approximate numbers) and suggest portion adjustments if it exceeds.',
+        '4. Nearby Store Quick-Buy Suggestions: If their available items fall short of a balanced diet or missing key macros, suggest 2-4 simple, affordable, everyday items they can easily buy at a nearby grocery/local store (respecting their dietary preference) to balance the meal.',
+        'Keep responses clear, structured with short bullet points, and easy to act on.',
       ]
         .filter(Boolean)
         .join(' ');
 
-      const trimmedHistory = history.slice(-4);
+      const trimmedHistory = history.slice(-6);
       const firstUserIdx = trimmedHistory.findIndex((m) => m.role === 'user');
       const cleanHistory = firstUserIdx >= 0 ? trimmedHistory.slice(firstUserIdx) : [];
 
@@ -1108,7 +1125,7 @@ const server = http.createServer(async (req, res) => {
             body: JSON.stringify({
               systemInstruction: { parts: [{ text: systemPrompt }] },
               contents,
-              generationConfig: { maxOutputTokens: 512, temperature: 0.7 },
+              generationConfig: { maxOutputTokens: 700, temperature: 0.7 },
             }),
           }
         );

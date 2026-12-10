@@ -182,9 +182,9 @@ export function generateResponse(
 }
 
 export const QUICK_PROMPTS = [
-  'What should I eat next to hit my remaining macros today?',
-  'Generate a 3-day meal plan for my goal',
-  'Suggest a high-protein dinner under 500 kcal',
-  'Recommend a post-workout meal',
+  'Suggest a meal for my remaining macros & check if I have the items',
+  "I don't have recipe items — ask me what I have in my kitchen",
+  'What affordable items can I buy nearby to hit my protein goal?',
+  'Generate a 3-day balanced meal plan for my goal',
   'Tips for my goal',
 ];
