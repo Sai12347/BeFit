@@ -1,10 +1,10 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useAuth } from '@/lib/auth-context';
-import { supabase } from '@/lib/supabase';
+import { apiRequest } from '@/lib/api';
 import { LoadingSpinner, EmptyState, ErrorState } from '@/components/ui';
 import { todayString, formatDisplayDate, mealTypeLabel } from '@/lib/utils';
 import { Meal, MealItem, Food, MEAL_TYPES, MealType } from '@/types';
-import { Plus, Search, Trash2, X, ChevronLeft, ChevronRight, UtensilsCrossed } from 'lucide-react';
+import { Plus, Search, Trash2, X, ChevronLeft, ChevronRight, UtensilsCrossed, Camera, Sparkles } from 'lucide-react';
 
 interface MealWithItems extends Meal {
   meal_items: (MealItem & { food: Food })[];
@@ -17,40 +17,29 @@ export function MealsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showAddFood, setShowAddFood] = useState<MealType | null>(null);
+  const [showPhotoModal, setShowPhotoModal] = useState(false);
   const [foods, setFoods] = useState<Food[]>([]);
   const [foodSearch, setFoodSearch] = useState('');
 
   const loadMeals = useCallback(async () => {
     setLoading(true);
     setError(null);
-    const { data, error } = await supabase
-      .from('meals')
-      .select(`
-        *,
-        meal_items (
-          *,
-          food (*)
-        )
-      `)
-      .eq('date', selectedDate)
-      .order('meal_type');
+    const { data, error } = await apiRequest<{ data: MealWithItems[] }>(
+      `/api/meals?date=${encodeURIComponent(selectedDate)}`
+    );
 
     if (error) {
-      setError(error.message);
+      setError(error);
     } else {
-      setMeals((data as MealWithItems[]) ?? []);
+      setMeals(data?.data ?? []);
     }
     setLoading(false);
   }, [selectedDate]);
 
   const loadFoods = useCallback(async () => {
-    const { data } = await supabase
-      .from('foods')
-      .select('*')
-      .or(`is_custom.eq.false,user_id.eq.${profile?.id ?? ''}`)
-      .order('name');
-    setFoods((data as Food[]) ?? []);
-  }, [profile?.id]);
+    const { data } = await apiRequest<{ data: Food[] }>('/api/foods');
+    setFoods(data?.data ?? []);
+  }, []);
 
   useEffect(() => {
     loadMeals();
@@ -67,44 +56,44 @@ export function MealsPage() {
   }
 
   async function ensureMeal(mealType: MealType): Promise<string | null> {
-    let meal = meals.find((m) => m.meal_type === mealType);
+    const meal = meals.find((m) => m.meal_type === mealType);
     if (meal) return meal.id;
 
-    const { data, error } = await supabase
-      .from('meals')
-      .insert({
+    const { data, error } = await apiRequest<{ data: Meal }>('/api/meals', {
+      method: 'POST',
+      body: JSON.stringify({
         date: selectedDate,
         meal_type: mealType,
-      })
-      .select('*')
-      .single();
+      }),
+    });
 
-    if (error) {
-      setError(error.message);
+    if (error || !data?.data) {
+      setError(error || 'Could not create meal.');
       return null;
     }
 
-    const newMeal = data as Meal;
+    const newMeal = data.data;
     setMeals((prev) => [...prev, { ...newMeal, meal_items: [] }]);
     return newMeal.id;
   }
 
   async function addFoodToMeal(mealId: string, foodId: string, quantity: number) {
-    const { error } = await supabase
-      .from('meal_items')
-      .insert({ meal_id: mealId, food_id: foodId, quantity });
+    const { error } = await apiRequest(`/api/meals/${mealId}/items`, {
+      method: 'POST',
+      body: JSON.stringify({ food_id: foodId, quantity }),
+    });
 
     if (error) {
-      setError(error.message);
+      setError(error);
     } else {
       await loadMeals();
     }
   }
 
   async function removeMealItem(itemId: string) {
-    const { error } = await supabase.from('meal_items').delete().eq('id', itemId);
+    const { error } = await apiRequest(`/api/meal-items/${itemId}`, { method: 'DELETE' });
     if (error) {
-      setError(error.message);
+      setError(error);
     } else {
       await loadMeals();
     }
@@ -115,9 +104,12 @@ export function MealsPage() {
       await removeMealItem(itemId);
       return;
     }
-    const { error } = await supabase.from('meal_items').update({ quantity }).eq('id', itemId);
+    const { error } = await apiRequest(`/api/meal-items/${itemId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ quantity }),
+    });
     if (error) {
-      setError(error.message);
+      setError(error);
     } else {
       await loadMeals();
     }
@@ -151,7 +143,13 @@ export function MealsPage() {
           <h1 className="text-2xl md:text-3xl font-display font-bold text-neutral-800">Meals</h1>
           <p className="text-neutral-500 mt-1">{formatDisplayDate(selectedDate)}</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            onClick={() => setShowPhotoModal(true)}
+            className="btn-primary text-sm py-2 px-3.5 flex items-center gap-1.5"
+          >
+            <Camera className="w-4 h-4" /> Snap Meal
+          </button>
           <button onClick={() => changeDate(-1)} className="w-10 h-10 rounded-xl bg-white border border-neutral-200 hover:bg-neutral-50 flex items-center justify-center transition-colors">
             <ChevronLeft className="w-5 h-5" />
           </button>
@@ -300,6 +298,258 @@ export function MealsPage() {
           }}
         />
       )}
+
+      {/* Snap a meal AI photo modal */}
+      {showPhotoModal && (
+        <SnapMealModal
+          date={selectedDate}
+          onClose={() => setShowPhotoModal(false)}
+          onLogged={async () => {
+            setShowPhotoModal(false);
+            await loadMeals();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function SnapMealModal({
+  date,
+  onClose,
+  onLogged,
+}: {
+  date: string;
+  onClose: () => void;
+  onLogged: () => void;
+}) {
+  const [preview, setPreview] = useState<string | null>(null);
+  const [base64, setBase64] = useState<string | null>(null);
+  const [mimeType, setMimeType] = useState('image/jpeg');
+  const [note, setNote] = useState('');
+  const [mealType, setMealType] = useState<MealType>('lunch');
+  const [analyzing, setAnalyzing] = useState(false);
+  const [logging, setLogging] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [estimate, setEstimate] = useState<{
+    name: string;
+    serving_size: string;
+    calories: number;
+    protein: number;
+    carbs: number;
+    fat: number;
+    category: string;
+    summary: string;
+  } | null>(null);
+
+  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError(null);
+    setEstimate(null);
+    setMimeType(file.type || 'image/jpeg');
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      setPreview(dataUrl);
+      const commaIdx = dataUrl.indexOf(',');
+      setBase64(commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl);
+    };
+    reader.readAsDataURL(file);
+  }
+
+  async function analyzePhoto() {
+    if (!base64) return;
+    setAnalyzing(true);
+    setError(null);
+    const { data, error } = await apiRequest<{
+      data: {
+        name: string;
+        serving_size: string;
+        calories: number;
+        protein: number;
+        carbs: number;
+        fat: number;
+        category: string;
+        summary: string;
+      };
+    }>('/api/ai/analyze-meal', {
+      method: 'POST',
+      body: JSON.stringify({ imageBase64: base64, mimeType, note }),
+    });
+    setAnalyzing(false);
+    if (error || !data?.data) {
+      setError(error || 'Failed to analyze meal photo.');
+    } else {
+      setEstimate(data.data);
+    }
+  }
+
+  async function handleLog() {
+    if (!estimate) return;
+    setLogging(true);
+    setError(null);
+    const { error } = await apiRequest('/api/meals/quick-log', {
+      method: 'POST',
+      body: JSON.stringify({
+        date,
+        meal_type: mealType,
+        food: {
+          name: estimate.name,
+          category: estimate.category || 'other',
+          calories: estimate.calories,
+          protein: estimate.protein,
+          carbs: estimate.carbs,
+          fat: estimate.fat,
+          serving_size: estimate.serving_size,
+        },
+        quantity: 1,
+      }),
+    });
+    setLogging(false);
+    if (error) {
+      setError(error);
+    } else {
+      onLogged();
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-neutral-900/40 animate-fade-in"
+      onClick={onClose}
+    >
+      <div
+        className="bg-white w-full md:max-w-lg md:rounded-2xl rounded-t-2xl max-h-[88vh] overflow-y-auto animate-slide-up"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between p-4 border-b border-neutral-100 sticky top-0 bg-white z-10">
+          <div className="flex items-center gap-2">
+            <Sparkles className="w-5 h-5 text-primary-600" />
+            <h3 className="font-display font-semibold text-neutral-800">Snap a Meal (Gemini Vision)</h3>
+          </div>
+          <button onClick={onClose} className="w-8 h-8 rounded-lg hover:bg-neutral-100 flex items-center justify-center">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-4 space-y-4">
+          <label className="block border-2 border-dashed border-neutral-200 hover:border-primary-400 rounded-2xl p-5 text-center cursor-pointer transition-colors bg-neutral-50">
+            <input type="file" accept="image/*" capture="environment" onChange={handleFileChange} className="hidden" />
+            {preview ? (
+              <img src={preview} alt="Meal preview" className="max-h-52 mx-auto rounded-xl object-cover" />
+            ) : (
+              <div className="space-y-2 py-4">
+                <Camera className="w-8 h-8 text-primary-600 mx-auto" />
+                <p className="text-sm font-medium text-neutral-700">Click to upload or snap a meal photo</p>
+                <p className="text-xs text-neutral-400">Gemini AI will estimate calories &amp; macros</p>
+              </div>
+            )}
+          </label>
+
+          <input
+            type="text"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="Optional note (e.g. '2 chapatis with dal and salad')"
+            className="input-field"
+          />
+
+          {error && <div className="bg-red-50 text-red-600 text-sm rounded-xl px-4 py-3">{error}</div>}
+
+          {!estimate ? (
+            <button
+              onClick={analyzePhoto}
+              disabled={!base64 || analyzing}
+              className="btn-primary w-full flex items-center justify-center gap-2"
+            >
+              {analyzing ? (
+                <>
+                  <div className="h-4 w-4 rounded-full border-2 border-white border-t-transparent animate-spin" />
+                  Analyzing with Gemini AI...
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-4 h-4" /> Estimate Calories &amp; Macros
+                </>
+              )}
+            </button>
+          ) : (
+            <div className="space-y-4 bg-primary-50/50 border border-primary-100 rounded-2xl p-4 animate-fade-in">
+              <div>
+                <label className="block text-xs font-medium text-neutral-600 mb-1">Detected Meal</label>
+                <input
+                  type="text"
+                  value={estimate.name}
+                  onChange={(e) => setEstimate({ ...estimate, name: e.target.value })}
+                  className="input-field bg-white"
+                />
+                {estimate.summary && <p className="text-xs text-neutral-500 mt-1.5">{estimate.summary}</p>}
+              </div>
+
+              <div className="grid grid-cols-4 gap-2">
+                <div>
+                  <label className="block text-[11px] text-neutral-500 mb-1">Calories</label>
+                  <input
+                    type="number"
+                    value={estimate.calories}
+                    onChange={(e) => setEstimate({ ...estimate, calories: Number(e.target.value) })}
+                    className="input-field bg-white py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-neutral-500 mb-1">Protein (g)</label>
+                  <input
+                    type="number"
+                    value={estimate.protein}
+                    onChange={(e) => setEstimate({ ...estimate, protein: Number(e.target.value) })}
+                    className="input-field bg-white py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-neutral-500 mb-1">Carbs (g)</label>
+                  <input
+                    type="number"
+                    value={estimate.carbs}
+                    onChange={(e) => setEstimate({ ...estimate, carbs: Number(e.target.value) })}
+                    className="input-field bg-white py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-neutral-500 mb-1">Fat (g)</label>
+                  <input
+                    type="number"
+                    value={estimate.fat}
+                    onChange={(e) => setEstimate({ ...estimate, fat: Number(e.target.value) })}
+                    className="input-field bg-white py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <select
+                  value={mealType}
+                  onChange={(e) => setMealType(e.target.value as MealType)}
+                  className="input-field bg-white flex-1 py-2.5 text-sm"
+                >
+                  <option value="breakfast">Breakfast</option>
+                  <option value="lunch">Lunch</option>
+                  <option value="dinner">Dinner</option>
+                  <option value="snack">Snack</option>
+                </select>
+                <button
+                  onClick={handleLog}
+                  disabled={logging}
+                  className="btn-primary flex-1 py-2.5 text-sm"
+                >
+                  {logging ? 'Logging...' : 'Log to Meal'}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

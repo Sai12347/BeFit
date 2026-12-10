@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '@/lib/auth-context';
-import { supabase } from '@/lib/supabase';
+import { apiRequest } from '@/lib/api';
 import {
   calculateDailyCalories,
   calculateMacros,
@@ -68,14 +68,17 @@ export function OnboardingPage() {
   async function handleFinish() {
     setSaving(true);
 
-    await supabase.from('weight_logs').insert({
-      date: todayString(),
-      weight_kg: Number(weightKg),
+    await apiRequest('/api/weight-logs', {
+      method: 'POST',
+      body: JSON.stringify({
+        date: todayString(),
+        weight_kg: Number(weightKg),
+      }),
     });
 
-    const { error } = await supabase
-      .from('profiles')
-      .update({
+    const { error } = await apiRequest('/api/profile', {
+      method: 'PUT',
+      body: JSON.stringify({
         name: name.trim(),
         age: Number(age),
         gender,
@@ -88,9 +91,8 @@ export function OnboardingPage() {
         protein_goal: calculatedMacros.protein,
         carbs_goal: calculatedMacros.carbs,
         fat_goal: calculatedMacros.fat,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', profile?.id);
+      }),
+    });
 
     setSaving(false);
 

@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useAuth } from '@/lib/auth-context';
-import { supabase } from '@/lib/supabase';
+import { apiRequest } from '@/lib/api';
 import { LoadingSpinner, EmptyState, ErrorState } from '@/components/ui';
 import { todayString, formatShortDate } from '@/lib/utils';
 import { WeightLog, Meal, MealItem, Food } from '@/types';
@@ -18,33 +18,23 @@ export function ProgressPage() {
   const loadData = useCallback(async () => {
     setLoading(true);
 
+    const thirtyDaysAgo = new Date(Date.now() - 30 * 86400000).toISOString().split('T')[0];
+
     const [weightsRes, mealsRes] = await Promise.all([
-      supabase
-        .from('weight_logs')
-        .select('*')
-        .order('date', { ascending: true }),
-      supabase
-        .from('meals')
-        .select(`
-          date,
-          meal_items (
-            quantity,
-            food (
-              calories
-            )
-          )
-        `)
-        .gte('date', new Date(Date.now() - 30 * 86400000).toISOString().split('T')[0]),
+      apiRequest<{ data: WeightLog[] }>('/api/weight-logs?order=asc'),
+      apiRequest<{ data: { date: string; meal_items: { quantity: number; food: { calories: number } }[] }[] }>(
+        `/api/meals?from=${encodeURIComponent(thirtyDaysAgo)}`
+      ),
     ]);
 
-    if (weightsRes.error) setError(weightsRes.error.message);
-    else setWeights((weightsRes.data as WeightLog[]) ?? []);
+    if (weightsRes.error) setError(weightsRes.error);
+    else setWeights(weightsRes.data?.data ?? []);
 
-    if (mealsRes.error) setError(mealsRes.error.message);
+    if (mealsRes.error) setError(mealsRes.error);
     else {
-      const mealData = mealsRes.data as unknown as { date: string; meal_items: { quantity: number; food: { calories: number } }[] }[];
+      const mealData = mealsRes.data?.data ?? [];
       const byDate: Record<string, number> = {};
-      mealData?.forEach((m) => {
+      mealData.forEach((m) => {
         const cal = m.meal_items?.reduce((sum, item) => sum + item.food.calories * (Number(item.quantity) || 1), 0) ?? 0;
         byDate[m.date] = (byDate[m.date] ?? 0) + cal;
       });
@@ -66,25 +56,14 @@ export function ProgressPage() {
     setError(null);
 
     const today = todayString();
-    const existing = weights.find((w) => w.date === today);
+    const { error } = await apiRequest('/api/weight-logs', {
+      method: 'POST',
+      body: JSON.stringify({ date: today, weight_kg: Number(newWeight) }),
+    });
 
-    if (existing) {
-      const { error } = await supabase
-        .from('weight_logs')
-        .update({ weight_kg: Number(newWeight) })
-        .eq('id', existing.id);
-      if (error) {
-        setError(error.message);
-        return;
-      }
-    } else {
-      const { error } = await supabase
-        .from('weight_logs')
-        .insert({ date: today, weight_kg: Number(newWeight) });
-      if (error) {
-        setError(error.message);
-        return;
-      }
+    if (error) {
+      setError(error);
+      return;
     }
 
     setNewWeight('');

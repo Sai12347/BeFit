@@ -1,16 +1,27 @@
 import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
-import { Session, User } from '@supabase/supabase-js';
-import { supabase } from '@/lib/supabase';
+import { apiRequest, getAuthToken, setAuthToken } from '@/lib/api';
 import { Profile } from '@/types';
 
+export interface AuthUser {
+  id: string;
+  email: string;
+  created_at?: string;
+}
+
+interface AuthResponse {
+  token: string;
+  user: AuthUser;
+  profile: Profile | null;
+}
+
 interface AuthContextValue {
-  session: Session | null;
-  user: User | null;
+  user: AuthUser | null;
   profile: Profile | null;
   loading: boolean;
   needsOnboarding: boolean;
   signUp: (email: string, password: string, name: string) => Promise<{ error: string | null }>;
   signIn: (email: string, password: string) => Promise<{ error: string | null }>;
+  signInWithGoogle: (credential: string) => Promise<{ error: string | null }>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
 }
@@ -18,115 +29,119 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [session, setSession] = useState<Session | null>(null);
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<AuthUser | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
 
-  async function fetchProfile(userId: string) {
-    const { data, error } = await supabase
-      .from('profiles')
-      .select('*')
-      .eq('id', userId)
-      .maybeSingle();
-
-    if (error) {
-      console.error('Error fetching profile:', error);
-      return null;
-    }
-    return data as Profile | null;
-  }
-
   async function refreshProfile() {
-    if (user) {
-      const p = await fetchProfile(user.id);
-      setProfile(p);
+    const { data } = await apiRequest<{ data: Profile | null }>('/api/profile');
+    if (data?.data) {
+      setProfile(data.data);
     }
   }
 
   useEffect(() => {
     let mounted = true;
 
-    supabase.auth.getSession().then(({ data: { session } }) => {
+    async function restoreSession() {
+      const token = getAuthToken();
+      if (!token) {
+        if (mounted) setLoading(false);
+        return;
+      }
+
+      const { data, error } = await apiRequest<{ user: AuthUser; profile: Profile | null }>('/api/auth/me');
       if (!mounted) return;
-      setSession(session);
-      setUser(session?.user ?? null);
 
-      if (session?.user) {
-        fetchProfile(session.user.id).then((p) => {
-          if (!mounted) return;
-          setProfile(p);
-          setLoading(false);
-        });
-      } else {
-        setLoading(false);
-      }
-    });
-
-    const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
-      setSession(session);
-      setUser(session?.user ?? null);
-
-      if (session?.user) {
-        (async () => {
-          const p = await fetchProfile(session.user.id);
-          setProfile(p);
-        })();
-      } else {
+      if (error || !data?.user) {
+        setAuthToken(null);
+        setUser(null);
         setProfile(null);
+      } else {
+        setUser(data.user);
+        setProfile(data.profile ?? null);
       }
-    });
+      setLoading(false);
+    }
 
+    restoreSession();
     return () => {
       mounted = false;
-      authListener.subscription.unsubscribe();
     };
   }, []);
 
   async function signUp(email: string, password: string, name: string) {
-    const { data, error } = await supabase.auth.signUp({
-      email,
-      password,
+    const { data, error } = await apiRequest<AuthResponse>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ email, password, name }),
     });
 
-    if (error) {
-      return { error: error.message };
+    if (error || !data) {
+      return { error: error || 'Registration failed.' };
     }
 
-    if (data.user) {
-      const { error: profileError } = await supabase.from('profiles').insert({
-        id: data.user.id,
-        name,
-      });
-      if (profileError) {
-        console.error('Profile creation error:', profileError);
-      }
-    }
-
+    setAuthToken(data.token);
+    setUser(data.user);
+    setProfile(data.profile ?? null);
     return { error: null };
   }
 
   async function signIn(email: string, password: string) {
-    const { error } = await supabase.auth.signInWithPassword({
-      email,
-      password,
+    const { data, error } = await apiRequest<AuthResponse>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
     });
 
-    if (error) {
-      return { error: error.message };
+    if (error || !data) {
+      return { error: error || 'Sign in failed.' };
     }
 
+    setAuthToken(data.token);
+    setUser(data.user);
+    setProfile(data.profile ?? null);
+    return { error: null };
+  }
+
+  async function signInWithGoogle(credential: string) {
+    const { data, error } = await apiRequest<AuthResponse>('/api/auth/google', {
+      method: 'POST',
+      body: JSON.stringify({ credential }),
+    });
+
+    if (error || !data) {
+      return { error: error || 'Google sign-in failed.' };
+    }
+
+    setAuthToken(data.token);
+    setUser(data.user);
+    setProfile(data.profile ?? null);
     return { error: null };
   }
 
   async function signOut() {
-    await supabase.auth.signOut();
+    setAuthToken(null);
+    setUser(null);
     setProfile(null);
   }
 
+  const needsOnboarding =
+    !loading &&
+    !!user &&
+    (!profile || !profile.weight_kg || !profile.height_cm || !profile.age);
+
   return (
     <AuthContext.Provider
-      value={{ session, user, profile, loading, needsOnboarding: !loading && !!user && !!profile && (!profile.weight_kg || !profile.height_cm || !profile.age), signUp, signIn, signOut, refreshProfile }}
+      value={{
+        user,
+        profile,
+        loading,
+        needsOnboarding,
+        signUp,
+        signIn,
+        signInWithGoogle,
+        signOut,
+        refreshProfile,
+      }}
     >
       {children}
     </AuthContext.Provider>

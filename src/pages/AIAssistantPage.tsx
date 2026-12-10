@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { useAuth } from '@/lib/auth-context';
+import { apiRequest } from '@/lib/api';
 import { generateResponse, QUICK_PROMPTS, ChatMessage } from '@/lib/ai-engine';
 import { Recipe, MEAL_TYPE_LABELS, MEAL_TYPE_ICONS } from '@/lib/recipes';
 import { goalLabel } from '@/types';
@@ -29,20 +30,46 @@ export function AIAssistantPage() {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, thinking]);
 
-  function handleSend(text?: string) {
+  async function handleSend(text?: string) {
     const messageText = (text ?? input).trim();
     if (!messageText || thinking) return;
 
     const userMessage: ChatMessage = { role: 'user', content: messageText };
-    setMessages((prev) => [...prev, userMessage]);
+    const updatedHistory = [...messages, userMessage];
+    setMessages(updatedHistory);
     setInput('');
     setThinking(true);
 
-    setTimeout(() => {
-      const response = generateResponse(messageText, profile);
-      setMessages((prev) => [...prev, response]);
-      setThinking(false);
-    }, 500 + Math.random() * 400);
+    const { data, error } = await apiRequest<{ configured?: boolean; reply?: string | null }>(
+      '/api/ai/chat',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          message: messageText,
+          history: messages.map((m) => ({ role: m.role, content: m.content })),
+        }),
+      }
+    );
+
+    if (data?.configured && data.reply) {
+      setMessages((prev) => [...prev, { role: 'assistant', content: data.reply as string }]);
+    } else if (error) {
+      setMessages((prev) => [
+        ...prev,
+        { role: 'assistant', content: `Gemini API error: ${error}` },
+      ]);
+    } else {
+      const fallback = generateResponse(messageText, profile);
+      setMessages((prev) => [
+        ...prev,
+        {
+          ...fallback,
+          content: `${fallback.content}\n\n(Tip: Add GEMINI_API_KEY in .env and restart the server for live Gemini AI responses.)`,
+        },
+      ]);
+    }
+
+    setThinking(false);
   }
 
   function handleKeyDown(e: React.KeyboardEvent) {
@@ -68,9 +95,14 @@ export function AIAssistantPage() {
           <Sparkles className="w-6 h-6 text-white" />
         </div>
         <div>
-          <h1 className="text-xl md:text-2xl font-display font-bold text-neutral-800">AI Nutrition Assistant</h1>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h1 className="text-xl md:text-2xl font-display font-bold text-neutral-800">AI Nutrition Assistant</h1>
+            <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-primary-50 text-primary-700 border border-primary-100">
+              Context-Aware · Gemini
+            </span>
+          </div>
           <p className="text-sm text-neutral-500">
-            Recipes & meal plans for your {goalLabel(profile.goal)} goal
+            Tailored to your {goalLabel(profile.goal)} goal &amp; today's logged meals
           </p>
         </div>
       </div>
@@ -89,7 +121,7 @@ export function AIAssistantPage() {
                 </div>
               )}
               <div
-                className={`rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+                className={`rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
                   msg.role === 'user'
                     ? 'bg-primary-600 text-white rounded-tr-sm'
                     : 'bg-neutral-50 text-neutral-700 rounded-tl-sm border border-neutral-100'

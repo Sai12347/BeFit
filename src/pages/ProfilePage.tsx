@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useAuth } from '@/lib/auth-context';
-import { supabase } from '@/lib/supabase';
+import { apiRequest } from '@/lib/api';
 import { LoadingSpinner, ErrorState } from '@/components/ui';
 import { calculateDailyCalories, calculateMacros } from '@/lib/utils';
 import {
@@ -57,9 +57,9 @@ export function ProfilePage() {
     setError(null);
     setSaving(true);
 
-    const { error } = await supabase
-      .from('profiles')
-      .update({
+    const { error } = await apiRequest('/api/profile', {
+      method: 'PUT',
+      body: JSON.stringify({
         name: form.name,
         age: form.age,
         gender: form.gender,
@@ -72,14 +72,13 @@ export function ProfilePage() {
         protein_goal: form.protein_goal,
         carbs_goal: form.carbs_goal,
         fat_goal: form.fat_goal,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', profile?.id);
+      }),
+    });
 
     setSaving(false);
 
     if (error) {
-      setError(error.message);
+      setError(error);
     } else {
       setSaved(true);
       await refreshProfile();

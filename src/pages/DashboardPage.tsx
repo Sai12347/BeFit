@@ -1,12 +1,24 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '@/lib/auth-context';
-import { supabase } from '@/lib/supabase';
+import { apiRequest } from '@/lib/api';
 import { MacroRing, ProgressBar, LoadingSpinner, EmptyState } from '@/components/ui';
 import { todayString, formatDisplayDate, mealTypeLabel, generateDietPlan } from '@/lib/utils';
 import { goalLabel } from '@/types';
 import { Meal, MealItem, WeightLog } from '@/types';
-import { Plus, TrendingUp, UtensilsCrossed, Scale, Flame, Target, Apple, ChevronRight } from 'lucide-react';
+import { Plus, TrendingUp, UtensilsCrossed, Scale, Flame, Target, Apple, ChevronRight, Droplets, Sparkles, Check } from 'lucide-react';
+
+interface BudgetSuggestion {
+  spoonacular_id: number;
+  name: string;
+  image: string;
+  calories: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+  serving_size: string;
+  dietary_tags: string[];
+}
 
 interface MealWithItems extends Meal {
   meal_items: (MealItem & { food: { name: string; calories: number; protein: number; carbs: number; fat: number } })[];
@@ -16,40 +28,88 @@ export function DashboardPage() {
   const { profile } = useAuth();
   const [meals, setMeals] = useState<MealWithItems[]>([]);
   const [recentWeights, setRecentWeights] = useState<WeightLog[]>([]);
+  const [waterMl, setWaterMl] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [budgetMeals, setBudgetMeals] = useState<BudgetSuggestion[]>([]);
+  const [loadingBudget, setLoadingBudget] = useState(false);
+  const [budgetError, setBudgetError] = useState<string | null>(null);
+  const [loggedIds, setLoggedIds] = useState<Record<number, boolean>>({});
+  const [selectedMealType, setSelectedMealType] = useState<'breakfast' | 'lunch' | 'dinner' | 'snack'>('dinner');
+
+  async function loadData() {
+    const today = todayString();
+
+    const [mealsRes, weightsRes, waterRes] = await Promise.all([
+      apiRequest<{ data: MealWithItems[] }>(`/api/meals?date=${encodeURIComponent(today)}`),
+      apiRequest<{ data: WeightLog[] }>('/api/weight-logs?order=desc&limit=7'),
+      apiRequest<{ data: { amount_ml: number } }>(`/api/water?date=${encodeURIComponent(today)}`),
+    ]);
+
+    setMeals(mealsRes.data?.data ?? []);
+    setRecentWeights(weightsRes.data?.data ?? []);
+    setWaterMl(waterRes.data?.data?.amount_ml ?? 0);
+    setLoading(false);
+  }
 
   useEffect(() => {
-    async function loadData() {
-      const today = todayString();
-
-      const [mealsRes, weightsRes] = await Promise.all([
-        supabase
-          .from('meals')
-          .select(`
-            *,
-            meal_items (
-              *,
-              food (
-                name, calories, protein, carbs, fat
-              )
-            )
-          `)
-          .eq('date', today)
-          .order('meal_type'),
-        supabase
-          .from('weight_logs')
-          .select('*')
-          .order('date', { ascending: false })
-          .limit(7),
-      ]);
-
-      setMeals((mealsRes.data as MealWithItems[]) ?? []);
-      setRecentWeights((weightsRes.data as WeightLog[]) ?? []);
-      setLoading(false);
-    }
-
     loadData();
   }, []);
+
+  async function adjustWater(delta: number) {
+    const today = todayString();
+    const { data } = await apiRequest<{ data: { amount_ml: number } }>('/api/water', {
+      method: 'POST',
+      body: JSON.stringify({ date: today, delta_ml: delta }),
+    });
+    if (data?.data) {
+      setWaterMl(data.data.amount_ml);
+    }
+  }
+
+  async function fetchBudgetSuggestions(remainingCal: number) {
+    setLoadingBudget(true);
+    setBudgetError(null);
+    const maxCal = Math.max(150, Math.round(remainingCal));
+    const dietParam =
+      profile?.dietary_preference && profile.dietary_preference !== 'none'
+        ? `&diet=${encodeURIComponent(profile.dietary_preference)}`
+        : '';
+    const { data, error } = await apiRequest<{ configured: boolean; data: BudgetSuggestion[]; message?: string }>(
+      `/api/spoonacular/foods?maxCalories=${maxCal}&number=4${dietParam}`
+    );
+    setLoadingBudget(false);
+    if (error) {
+      setBudgetError(error);
+    } else if (data && !data.configured) {
+      setBudgetError(data.message || 'Spoonacular API key not configured.');
+    } else {
+      setBudgetMeals(data?.data ?? []);
+    }
+  }
+
+  async function quickLogBudgetMeal(item: BudgetSuggestion) {
+    const { error } = await apiRequest('/api/meals/quick-log', {
+      method: 'POST',
+      body: JSON.stringify({
+        date: todayString(),
+        meal_type: selectedMealType,
+        food: {
+          name: item.name,
+          calories: item.calories,
+          protein: item.protein,
+          carbs: item.carbs,
+          fat: item.fat,
+          serving_size: item.serving_size,
+          dietary_tags: item.dietary_tags,
+        },
+        quantity: 1,
+      }),
+    });
+    if (!error) {
+      setLoggedIds((prev) => ({ ...prev, [item.spoonacular_id]: true }));
+      await loadData();
+    }
+  }
 
   if (loading) {
     return (
@@ -155,6 +215,125 @@ export function DashboardPage() {
           </div>
           <p className="text-sm font-semibold text-neutral-800">{meals.length}</p>
         </div>
+      </div>
+
+      {/* Water Intake Tracker */}
+      <div className="card p-5">
+        <div className="flex items-center justify-between gap-3 flex-wrap mb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-blue-50 flex items-center justify-center">
+              <Droplets className="w-5 h-5 text-blue-500" />
+            </div>
+            <div>
+              <h2 className="font-display font-semibold text-neutral-800">Water Intake</h2>
+              <p className="text-xs text-neutral-400">{waterMl} / 2500 ml today</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => adjustWater(-250)}
+              disabled={waterMl <= 0}
+              className="px-3 py-1.5 rounded-xl bg-neutral-100 hover:bg-neutral-200 text-neutral-600 text-xs font-medium disabled:opacity-40 transition-colors"
+            >
+              -250 ml
+            </button>
+            <button
+              onClick={() => adjustWater(250)}
+              className="px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-600 text-xs font-semibold transition-colors"
+            >
+              +250 ml
+            </button>
+            <button
+              onClick={() => adjustWater(500)}
+              className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition-colors"
+            >
+              +500 ml
+            </button>
+          </div>
+        </div>
+        <div className="h-2.5 rounded-full bg-neutral-100 overflow-hidden">
+          <div
+            className="h-full rounded-full bg-blue-500 transition-all duration-300"
+            style={{ width: `${Math.min(100, Math.round((waterMl / 2500) * 100))}%` }}
+          />
+        </div>
+      </div>
+
+      {/* Dynamic Daily Diet Adjustment */}
+      <div className="card p-6">
+        <div className="flex items-start justify-between gap-3 flex-wrap mb-4">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-primary-50 flex items-center justify-center">
+              <Sparkles className="w-5 h-5 text-primary-600" />
+            </div>
+            <div>
+              <h2 className="font-display font-semibold text-neutral-800">Smart Diet Adjustment</h2>
+              <p className="text-xs text-neutral-500">
+                {Math.max(0, Math.round(calorieGoal - totals.calories))} kcal &amp;{' '}
+                {Math.max(0, Math.round(proteinGoal - totals.protein))}g protein remaining today
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <select
+              value={selectedMealType}
+              onChange={(e) => setSelectedMealType(e.target.value as 'breakfast' | 'lunch' | 'dinner' | 'snack')}
+              className="text-xs px-2.5 py-2 rounded-xl bg-neutral-50 border border-neutral-200 text-neutral-700"
+            >
+              <option value="breakfast">Log to Breakfast</option>
+              <option value="lunch">Log to Lunch</option>
+              <option value="dinner">Log to Dinner</option>
+              <option value="snack">Log to Snack</option>
+            </select>
+            <button
+              onClick={() => fetchBudgetSuggestions(Math.max(200, calorieGoal - totals.calories))}
+              disabled={loadingBudget}
+              className="btn-primary text-xs py-2 px-3.5 whitespace-nowrap"
+            >
+              {loadingBudget ? 'Finding...' : 'Suggest Meals'}
+            </button>
+          </div>
+        </div>
+
+        {budgetError && (
+          <p className="text-xs text-red-600 bg-red-50 rounded-xl px-3 py-2 mb-3">{budgetError}</p>
+        )}
+
+        {budgetMeals.length > 0 ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {budgetMeals.map((item) => {
+              const isLogged = Boolean(loggedIds[item.spoonacular_id]);
+              return (
+                <div key={item.spoonacular_id} className="flex items-center gap-3 p-3 rounded-xl bg-neutral-50 border border-neutral-100">
+                  {item.image && (
+                    <img src={item.image} alt={item.name} className="w-14 h-14 rounded-xl object-cover flex-shrink-0" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-semibold text-neutral-800 truncate">{item.name}</div>
+                    <div className="text-xs text-neutral-500 mt-0.5">
+                      {item.calories} kcal · {item.protein}g P · {item.carbs}g C
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => quickLogBudgetMeal(item)}
+                    disabled={isLogged}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex-shrink-0 transition-colors ${
+                      isLogged
+                        ? 'bg-primary-100 text-primary-700'
+                        : 'bg-primary-600 text-white hover:bg-primary-700'
+                    }`}
+                  >
+                    {isLogged ? <Check className="w-4 h-4" /> : '+ Log'}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="text-xs text-neutral-400">
+            Click <strong>Suggest Meals</strong> to get live Spoonacular recipes that fit your exact remaining calorie budget for today.
+          </p>
+        )}
       </div>
 
       {/* Quick actions */}
