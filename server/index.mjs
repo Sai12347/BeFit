@@ -520,6 +520,23 @@ const server = http.createServer(async (req, res) => {
             : 0
           : existing?.onboarding_completed || (body.weight_kg && body.height_cm && body.age ? 1 : 0);
 
+      const effectiveGoal = body.goal ?? existing?.goal ?? 'maintain';
+      const effectiveWeight = body.weight_kg ?? existing?.weight_kg ?? null;
+      const targetChangeKg =
+        effectiveGoal === 'maintain'
+          ? 0
+          : body.target_weight_change_kg !== undefined
+            ? Number(body.target_weight_change_kg) || 0
+            : existing?.target_weight_change_kg ?? null;
+      const computedTargetWeight =
+        effectiveWeight !== null && targetChangeKg !== null
+          ? effectiveGoal === 'lose' || effectiveGoal === 'fat_burn'
+            ? Math.max(20, Math.round((Number(effectiveWeight) - targetChangeKg) * 10) / 10)
+            : effectiveGoal === 'gain' || effectiveGoal === 'build_muscle'
+              ? Math.min(300, Math.round((Number(effectiveWeight) + targetChangeKg) * 10) / 10)
+              : Number(effectiveWeight)
+          : body.target_weight_kg ?? existing?.target_weight_kg ?? null;
+
       await db.execute(
         `UPDATE profiles SET
           name = COALESCE(?, name),
@@ -534,6 +551,8 @@ const server = http.createServer(async (req, res) => {
           protein_goal = COALESCE(?, protein_goal),
           carbs_goal = COALESCE(?, carbs_goal),
           fat_goal = COALESCE(?, fat_goal),
+          target_weight_change_kg = ?,
+          target_weight_kg = ?,
           onboarding_completed = ?,
           updated_at = ?
         WHERE id = ?`,
@@ -542,7 +561,7 @@ const server = http.createServer(async (req, res) => {
           body.age ?? existing?.age ?? null,
           body.gender ?? null,
           body.height_cm ?? existing?.height_cm ?? null,
-          body.weight_kg ?? existing?.weight_kg ?? null,
+          effectiveWeight,
           body.activity_level ?? null,
           body.goal ?? null,
           body.dietary_preference ?? null,
@@ -550,11 +569,33 @@ const server = http.createServer(async (req, res) => {
           body.protein_goal ?? null,
           body.carbs_goal ?? null,
           body.fat_goal ?? null,
+          targetChangeKg,
+          computedTargetWeight,
           completedFlag,
           now,
           user.id,
         ]
       );
+
+      // Sync today's weight_log whenever profile weight changes so Dashboard & Progress update immediately
+      if (body.weight_kg !== undefined && body.weight_kg !== null && Number(body.weight_kg) >= 20) {
+        const today = new Date().toISOString().split('T')[0];
+        const existingLog = await db.queryOne('SELECT id FROM weight_logs WHERE user_id = ? AND date = ?', [
+          user.id,
+          today,
+        ]);
+        if (existingLog) {
+          await db.execute('UPDATE weight_logs SET weight_kg = ? WHERE id = ?', [
+            Number(body.weight_kg),
+            existingLog.id,
+          ]);
+        } else {
+          await db.execute(
+            'INSERT INTO weight_logs (id, user_id, date, weight_kg, created_at) VALUES (?, ?, ?, ?, ?)',
+            [crypto.randomUUID(), user.id, today, Number(body.weight_kg), now]
+          );
+        }
+      }
 
       return sendJson(res, 200, { data: await getProfile(user.id) });
     }
@@ -1084,7 +1125,7 @@ const server = http.createServer(async (req, res) => {
       const systemPrompt = [
         'You are BeFit AI, a practical, friendly personal nutrition and diet coach inside the BeFit app.',
         profile
-          ? `User profile: Name=${profile.name || 'User'}, Goal=${profile.goal}, Dietary preference=${profile.dietary_preference}, Daily targets: ${profile.daily_calorie_goal} kcal, ${profile.protein_goal}g protein, ${profile.carbs_goal}g carbs, ${profile.fat_goal}g fat.`
+          ? `User profile: Name=${profile.name || 'User'}, Current weight=${profile.weight_kg ?? 'unknown'}kg, Height=${profile.height_cm ?? 'unknown'}cm, Goal=${profile.goal}${profile.target_weight_change_kg ? ` (target change: ${profile.target_weight_change_kg} kg, target weight: ${profile.target_weight_kg ?? 'N/A'} kg)` : ''}, Dietary preference=${profile.dietary_preference}, Daily targets: ${profile.daily_calorie_goal} kcal, ${profile.protein_goal}g protein, ${profile.carbs_goal}g carbs, ${profile.fat_goal}g fat.`
           : 'User profile is not completed yet.',
         `Today (${today}) intake so far: ${Math.round(todayTotals.calories)} kcal, ${Math.round(todayTotals.protein)}g protein, ${Math.round(todayTotals.carbs)}g carbs, ${Math.round(todayTotals.fat)}g fat. Logged items: ${todayTotals.items.length ? todayTotals.items.join(', ') : 'none yet'}.`,
         remCal !== null
@@ -1099,6 +1140,7 @@ const server = http.createServer(async (req, res) => {
         '2. Missing Items / Kitchen-Based Suggestions: If the user says they do not have the recipe items, ask them what ingredients they currently have at home. Once they list their available items, create a balanced meal using those items.',
         '3. Diet Plan Budget Comparison (Over / Under): Always compare the suggested meal or user-provided items against their remaining daily diet plan (calories, protein, carbs, fat). Explicitly state if it EXCEEDS or is LOWER than their plan (with approximate numbers) and suggest portion adjustments if it exceeds.',
         '4. Nearby Store Quick-Buy Suggestions: If their available items fall short of a balanced diet or missing key macros, suggest 2-4 simple, affordable, everyday items they can easily buy at a nearby grocery/local store (respecting their dietary preference) to balance the meal.',
+        '5. Always Include Recipe: Whenever you suggest a dish or meal, always include a short, clear recipe (exact ingredients + quick step-by-step cooking instructions) so the user can cook it right away.',
         'Keep responses clear, structured with short bullet points, and easy to act on.',
       ]
         .filter(Boolean)

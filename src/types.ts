@@ -12,6 +12,8 @@ export interface Profile {
   protein_goal: number;
   carbs_goal: number;
   fat_goal: number;
+  target_weight_change_kg?: number | null;
+  target_weight_kg?: number | null;
   onboarding_completed?: number | boolean;
   created_at: string;
   updated_at: string;

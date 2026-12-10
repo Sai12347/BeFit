@@ -49,7 +49,7 @@ export function ProgressPage() {
 
   useEffect(() => {
     loadData();
-  }, [loadData]);
+  }, [loadData, profile?.updated_at, profile?.weight_kg]);
 
   async function logWeight() {
     const val = Number(newWeight);

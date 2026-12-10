@@ -8,6 +8,7 @@ import {
   calculateBMI,
   bmiCategory,
   generateDietPlan,
+  estimateWeeksToGoal,
   todayString,
 } from '@/lib/utils';
 import {
@@ -27,7 +28,7 @@ const GOAL_ICONS: Record<string, typeof TrendingDown> = {
 };
 
 export function OnboardingPage() {
-  const { profile, refreshProfile } = useAuth();
+  const { profile, refreshProfile, updateLocalProfile } = useAuth();
   const navigate = useNavigate();
   const [step, setStep] = useState(0);
   const [saving, setSaving] = useState(false);
@@ -40,9 +41,12 @@ export function OnboardingPage() {
   const [weightKg, setWeightKg] = useState('');
   const [activityLevel, setActivityLevel] = useState('sedentary');
   const [goal, setGoal] = useState('lose');
+  const [targetWeightChange, setTargetWeightChange] = useState('5');
   const [dietaryPreference, setDietaryPreference] = useState('none');
 
   const totalSteps = 4;
+  const isWeightChangeGoal = goal !== 'maintain';
+  const isLossGoal = goal === 'lose' || goal === 'fat_burn';
 
   const canProceed = () => {
     if (step === 0) return name.trim().length > 0 && age && Number(age) > 0;
@@ -51,20 +55,36 @@ export function OnboardingPage() {
       const w = Number(weightKg);
       return Boolean(heightCm && h >= 100 && h <= 250 && weightKg && w >= 20 && w <= 300);
     }
-    if (step === 2) return activityLevel && goal;
+    if (step === 2) {
+      if (!activityLevel || !goal) return false;
+      if (isWeightChangeGoal) {
+        const amt = Number(targetWeightChange);
+        return Boolean(targetWeightChange && amt >= 1 && amt <= 100);
+      }
+      return true;
+    }
     if (step === 3) return true;
     return false;
   };
 
+  const parsedTargetChange = isWeightChangeGoal ? Number(targetWeightChange) || 0 : 0;
   const calculatedCalories = calculateDailyCalories(
     Number(weightKg) || 70,
     Number(heightCm) || 170,
     Number(age) || 25,
     gender,
     activityLevel,
-    goal
+    goal,
+    parsedTargetChange
   );
   const calculatedMacros = calculateMacros(calculatedCalories, goal);
+  const estimatedWeeks = estimateWeeksToGoal(parsedTargetChange, goal);
+  const targetWeightPreview =
+    Number(weightKg) > 0 && parsedTargetChange > 0
+      ? isLossGoal
+        ? Math.max(20, Math.round((Number(weightKg) - parsedTargetChange) * 10) / 10)
+        : Math.min(300, Math.round((Number(weightKg) + parsedTargetChange) * 10) / 10)
+      : null;
   const bmi = calculateBMI(Number(weightKg) || 70, Number(heightCm) || 170);
   const bmiCat = bmiCategory(bmi);
   const dietPlan = generateDietPlan(calculatedCalories, goal, dietaryPreference);
@@ -82,7 +102,7 @@ export function OnboardingPage() {
       }),
     });
 
-    const { error } = await apiRequest('/api/profile', {
+    const { data, error } = await apiRequest<{ data: Profile }>('/api/profile', {
       method: 'PUT',
       body: JSON.stringify({
         name: name.trim(),
@@ -92,6 +112,7 @@ export function OnboardingPage() {
         weight_kg: Number(weightKg),
         activity_level: activityLevel,
         goal,
+        target_weight_change_kg: parsedTargetChange,
         dietary_preference: dietaryPreference,
         daily_calorie_goal: calculatedCalories,
         protein_goal: calculatedMacros.protein,
@@ -106,6 +127,7 @@ export function OnboardingPage() {
     if (error) {
       setSaveError(error);
     } else {
+      if (data?.data) updateLocalProfile(data.data);
       await refreshProfile();
       navigate('/dashboard');
     }
@@ -285,6 +307,29 @@ export function OnboardingPage() {
                 })}
               </div>
 
+              {isWeightChangeGoal && (
+                <div className="bg-primary-50/70 border border-primary-100 rounded-xl p-4 space-y-2 animate-fade-in">
+                  <label className="block text-sm font-medium text-neutral-800">
+                    How much weight do you want to {isLossGoal ? 'lose' : 'gain'}? (kg)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min={1}
+                    max={100}
+                    value={targetWeightChange}
+                    onChange={(e) => setTargetWeightChange(e.target.value)}
+                    placeholder="e.g. 5"
+                    className="input-field bg-white"
+                  />
+                  {targetWeightPreview !== null && estimatedWeeks !== null && (
+                    <p className="text-xs text-primary-700 font-medium">
+                      Target weight: <strong>{targetWeightPreview} kg</strong> · Estimated pace: ~{estimatedWeeks} week{estimatedWeeks !== 1 ? 's' : ''}
+                    </p>
+                  )}
+                </div>
+              )}
+
               <div>
                 <label className="block text-sm font-medium text-neutral-700 mb-1.5">Activity Level</label>
                 <select
@@ -325,9 +370,17 @@ export function OnboardingPage() {
 
               {/* Calorie + macro summary */}
               <div className="bg-gradient-to-br from-primary-600 to-primary-700 rounded-2xl p-5 text-white">
-                <div className="flex items-center gap-2 mb-3">
-                  <Flame className="w-5 h-5" />
-                  <span className="font-display font-semibold">{goalData?.label} Plan</span>
+                <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <Flame className="w-5 h-5" />
+                    <span className="font-display font-semibold">{goalData?.label} Plan</span>
+                  </div>
+                  {isWeightChangeGoal && parsedTargetChange > 0 && targetWeightPreview !== null && (
+                    <span className="text-xs bg-white/15 px-2.5 py-1 rounded-full font-medium">
+                      {isLossGoal ? 'Lose' : 'Gain'} {parsedTargetChange} kg → {targetWeightPreview} kg
+                      {estimatedWeeks ? ` (~${estimatedWeeks}w)` : ''}
+                    </span>
+                  )}
                 </div>
                 <div className="grid grid-cols-4 gap-3 text-center">
                   <div>

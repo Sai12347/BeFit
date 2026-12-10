@@ -17,15 +17,38 @@ export function calculateDailyCalories(
   age: number,
   gender: string,
   activityLevel: string,
-  goal: string
+  goal: string,
+  targetWeightChangeKg?: number | null
 ): number {
   const bmr = calculateBMR(weightKg, heightCm, age, gender);
   const activity = ACTIVITY_LEVELS.find((a) => a.value === activityLevel);
   const factor = activity ? activity.factor : 1.2;
   const tdee = bmr * factor;
   const goalData = GOALS.find((g) => g.value === goal);
-  const adjust = goalData ? goalData.calorieAdjust : 0;
-  return Math.max(1200, Math.round(tdee + adjust));
+  let adjust = goalData ? goalData.calorieAdjust : 0;
+
+  // Scale daily deficit/surplus safely based on desired weight loss/gain amount
+  if (targetWeightChangeKg && targetWeightChangeKg > 0 && goal !== 'maintain') {
+    const isLoss = goal === 'lose' || goal === 'fat_burn';
+    const magnitude =
+      targetWeightChangeKg <= 3 ? 300 : targetWeightChangeKg <= 8 ? 500 : 650;
+    adjust = isLoss ? -magnitude : magnitude;
+  }
+
+  const minSafe = gender === 'male' ? 1500 : 1200;
+  return Math.max(minSafe, Math.round(tdee + adjust));
+}
+
+export function estimateWeeksToGoal(
+  targetWeightChangeKg?: number | null,
+  goal: string = 'maintain'
+): number | null {
+  if (!targetWeightChangeKg || targetWeightChangeKg <= 0 || goal === 'maintain') return null;
+  const dailyDelta =
+    targetWeightChangeKg <= 3 ? 300 : targetWeightChangeKg <= 8 ? 500 : 650;
+  // ~7700 kcal per kg of body weight
+  const totalKcal = targetWeightChangeKg * 7700;
+  return Math.max(1, Math.ceil(totalKcal / (dailyDelta * 7)));
 }
 
 export function calculateMacros(calories: number, goal: string = 'maintain') {

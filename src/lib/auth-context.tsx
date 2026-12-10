@@ -24,6 +24,7 @@ interface AuthContextValue {
   signInWithGoogle: (credential: string) => Promise<{ error: string | null }>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
+  updateLocalProfile: (p: Profile) => void;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -38,6 +39,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (data?.data) {
       setProfile(data.data);
     }
+  }
+
+  function updateLocalProfile(p: Profile) {
+    setProfile(p);
   }
 
   useEffect(() => {
@@ -150,6 +155,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         signInWithGoogle,
         signOut,
         refreshProfile,
+        updateLocalProfile,
       }}
     >
       {children}

@@ -12,7 +12,7 @@ import {
 import { User as UserIcon, Save, Check, Sparkles } from 'lucide-react';
 
 export function ProfilePage() {
-  const { profile, refreshProfile } = useAuth();
+  const { profile, refreshProfile, updateLocalProfile } = useAuth();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -27,12 +27,8 @@ export function ProfilePage() {
     }
   }, [profile]);
 
-  function update<K extends keyof Profile>(key: K, value: Profile[K]) {
-    setForm((prev) => ({ ...prev, [key]: value }));
-  }
-
-  function autoCalculate() {
-    const { weight_kg, height_cm, age, gender, activity_level, goal } = form;
+  function recalculateTargets(next: Partial<Profile>): Partial<Profile> {
+    const { weight_kg, height_cm, age, gender, activity_level, goal, target_weight_change_kg } = next;
     if (weight_kg && height_cm && age && gender && activity_level && goal) {
       const calories = calculateDailyCalories(
         Number(weight_kg),
@@ -40,17 +36,40 @@ export function ProfilePage() {
         Number(age),
         gender,
         activity_level,
-        goal
+        goal,
+        goal === 'maintain' ? 0 : Number(target_weight_change_kg) || 0
       );
       const macros = calculateMacros(calories, goal);
-      setForm((prev) => ({
-        ...prev,
+      return {
+        ...next,
         daily_calorie_goal: calories,
         protein_goal: macros.protein,
         carbs_goal: macros.carbs,
         fat_goal: macros.fat,
-      }));
+      };
     }
+    return next;
+  }
+
+  const AUTO_RECALC_KEYS = new Set<keyof Profile>([
+    'weight_kg',
+    'height_cm',
+    'age',
+    'gender',
+    'activity_level',
+    'goal',
+    'target_weight_change_kg',
+  ]);
+
+  function update<K extends keyof Profile>(key: K, value: Profile[K]) {
+    setForm((prev) => {
+      const next = { ...prev, [key]: value };
+      return AUTO_RECALC_KEYS.has(key) ? recalculateTargets(next) : next;
+    });
+  }
+
+  function autoCalculate() {
+    setForm((prev) => recalculateTargets(prev));
   }
 
   async function handleSave() {
@@ -71,7 +90,7 @@ export function ProfilePage() {
     }
     setSaving(true);
 
-    const { error } = await apiRequest('/api/profile', {
+    const { data, error } = await apiRequest<{ data: Profile }>('/api/profile', {
       method: 'PUT',
       body: JSON.stringify({
         name: form.name,
@@ -81,6 +100,7 @@ export function ProfilePage() {
         weight_kg: form.weight_kg,
         activity_level: form.activity_level,
         goal: form.goal,
+        target_weight_change_kg: form.goal === 'maintain' ? 0 : Number(form.target_weight_change_kg) || 0,
         dietary_preference: form.dietary_preference,
         daily_calorie_goal: form.daily_calorie_goal,
         protein_goal: form.protein_goal,
@@ -94,6 +114,10 @@ export function ProfilePage() {
     if (error) {
       setError(error);
     } else {
+      if (data?.data) {
+        updateLocalProfile(data.data);
+        setForm(data.data);
+      }
       setSaved(true);
       await refreshProfile();
       setTimeout(() => setSaved(false), 2500);
@@ -197,6 +221,27 @@ export function ProfilePage() {
               ))}
             </div>
           </div>
+
+          {form.goal && form.goal !== 'maintain' && (
+            <div>
+              <label className="block text-sm font-medium text-neutral-700 mb-1.5">
+                Target Weight to {form.goal === 'lose' || form.goal === 'fat_burn' ? 'Lose' : 'Gain'} (kg)
+              </label>
+              <input
+                type="number"
+                step="0.5"
+                min={1}
+                max={100}
+                value={form.target_weight_change_kg ?? ''}
+                onChange={(e) => update('target_weight_change_kg', Number(e.target.value))}
+                placeholder="e.g. 5"
+                className="input-field"
+              />
+              <p className="text-xs text-neutral-400 mt-1">
+                Changing your weight, goal, or target kg automatically updates your daily calories &amp; macros below.
+              </p>
+            </div>
+          )}
 
           <div>
             <label className="block text-sm font-medium text-neutral-700 mb-1.5">Dietary Preference</label>

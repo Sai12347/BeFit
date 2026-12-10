@@ -6,7 +6,7 @@ import { MacroRing, ProgressBar, LoadingSpinner, EmptyState } from '@/components
 import { todayString, formatDisplayDate, mealTypeLabel, generateDietPlan } from '@/lib/utils';
 import { goalLabel } from '@/types';
 import { Meal, MealItem, WeightLog } from '@/types';
-import { Plus, TrendingUp, UtensilsCrossed, Scale, Flame, Target, Apple, ChevronRight, Droplets, Sparkles, Check } from 'lucide-react';
+import { Plus, TrendingUp, UtensilsCrossed, Scale, Flame, Target, Apple, ChevronRight, Droplets, Sparkles, Check, ChefHat, X, ExternalLink, Clock } from 'lucide-react';
 
 interface BudgetSuggestion {
   spoonacular_id: number;
@@ -18,6 +18,10 @@ interface BudgetSuggestion {
   fat: number;
   serving_size: string;
   dietary_tags: string[];
+  readyInMinutes?: number | null;
+  ingredients?: string[];
+  steps?: string[];
+  sourceUrl?: string;
 }
 
 interface MealWithItems extends Meal {
@@ -35,6 +39,7 @@ export function DashboardPage() {
   const [budgetError, setBudgetError] = useState<string | null>(null);
   const [loggedIds, setLoggedIds] = useState<Record<number, boolean>>({});
   const [selectedMealType, setSelectedMealType] = useState<'breakfast' | 'lunch' | 'dinner' | 'snack'>('dinner');
+  const [selectedRecipe, setSelectedRecipe] = useState<BudgetSuggestion | null>(null);
 
   async function loadData() {
     const today = todayString();
@@ -53,7 +58,7 @@ export function DashboardPage() {
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [profile?.updated_at, profile?.weight_kg]);
 
   async function adjustWater(delta: number) {
     const today = todayString();
@@ -191,6 +196,12 @@ export function DashboardPage() {
           <p className="text-sm font-semibold text-neutral-800 capitalize">
             {goalLabel(profile?.goal ?? 'maintain')}
           </p>
+          {profile?.target_weight_change_kg && profile.goal !== 'maintain' ? (
+            <p className="text-[11px] text-primary-600 font-medium mt-0.5">
+              {profile.goal === 'lose' || profile.goal === 'fat_burn' ? 'Lose' : 'Gain'} {profile.target_weight_change_kg} kg
+              {profile.target_weight_kg ? ` → ${profile.target_weight_kg} kg` : ''}
+            </p>
+          ) : null}
         </div>
         <div className="card p-4">
           <div className="flex items-center gap-2 mb-1">
@@ -314,17 +325,26 @@ export function DashboardPage() {
                       {item.calories} kcal · {item.protein}g P · {item.carbs}g C
                     </div>
                   </div>
-                  <button
-                    onClick={() => quickLogBudgetMeal(item)}
-                    disabled={isLogged}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex-shrink-0 transition-colors ${
-                      isLogged
-                        ? 'bg-primary-100 text-primary-700'
-                        : 'bg-primary-600 text-white hover:bg-primary-700'
-                    }`}
-                  >
-                    {isLogged ? <Check className="w-4 h-4" /> : '+ Log'}
-                  </button>
+                  <div className="flex items-center gap-1.5 flex-shrink-0">
+                    <button
+                      onClick={() => setSelectedRecipe(item)}
+                      className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white border border-neutral-200 text-neutral-700 hover:bg-neutral-100 flex items-center gap-1 transition-colors"
+                      title="View full recipe"
+                    >
+                      <ChefHat className="w-3.5 h-3.5 text-primary-600" /> Recipe
+                    </button>
+                    <button
+                      onClick={() => quickLogBudgetMeal(item)}
+                      disabled={isLogged}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                        isLogged
+                          ? 'bg-primary-100 text-primary-700'
+                          : 'bg-primary-600 text-white hover:bg-primary-700'
+                      }`}
+                    >
+                      {isLogged ? <Check className="w-4 h-4" /> : '+ Log'}
+                    </button>
+                  </div>
                 </div>
               );
             })}
@@ -443,6 +463,124 @@ export function DashboardPage() {
           </div>
         )}
       </div>
+      {/* Suggested meal recipe modal */}
+      {selectedRecipe && (
+        <div
+          className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-neutral-900/40 animate-fade-in"
+          onClick={() => setSelectedRecipe(null)}
+        >
+          <div
+            className="bg-white w-full md:max-w-lg md:rounded-2xl rounded-t-2xl max-h-[85vh] overflow-y-auto animate-slide-up"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="sticky top-0 bg-white border-b border-neutral-100 p-4 flex items-center justify-between z-10">
+              <div className="min-w-0 pr-3">
+                <h3 className="font-display font-bold text-neutral-800 truncate">{selectedRecipe.name}</h3>
+                <p className="text-xs text-neutral-400">
+                  {selectedRecipe.serving_size}
+                  {selectedRecipe.readyInMinutes ? ` · ${selectedRecipe.readyInMinutes} min` : ''}
+                </p>
+              </div>
+              <button
+                onClick={() => setSelectedRecipe(null)}
+                className="w-8 h-8 rounded-lg hover:bg-neutral-100 flex items-center justify-center flex-shrink-0"
+              >
+                <X className="w-5 h-5 text-neutral-500" />
+              </button>
+            </div>
+
+            {selectedRecipe.image && (
+              <div className="h-48 bg-neutral-100 overflow-hidden">
+                <img src={selectedRecipe.image} alt={selectedRecipe.name} className="w-full h-full object-cover" />
+              </div>
+            )}
+
+            <div className="p-5 space-y-4">
+              <div className="grid grid-cols-4 gap-2 text-center">
+                <div className="bg-neutral-50 rounded-xl p-2.5">
+                  <div className="font-bold text-neutral-800 text-sm">{selectedRecipe.calories}</div>
+                  <div className="text-[10px] text-neutral-400">kcal</div>
+                </div>
+                <div className="bg-blue-50 rounded-xl p-2.5">
+                  <div className="font-bold text-blue-700 text-sm">{selectedRecipe.protein}g</div>
+                  <div className="text-[10px] text-blue-500">protein</div>
+                </div>
+                <div className="bg-amber-50 rounded-xl p-2.5">
+                  <div className="font-bold text-amber-700 text-sm">{selectedRecipe.carbs}g</div>
+                  <div className="text-[10px] text-amber-500">carbs</div>
+                </div>
+                <div className="bg-rose-50 rounded-xl p-2.5">
+                  <div className="font-bold text-rose-700 text-sm">{selectedRecipe.fat}g</div>
+                  <div className="text-[10px] text-rose-500">fat</div>
+                </div>
+              </div>
+
+              <div>
+                <h4 className="font-display font-semibold text-neutral-800 mb-2 flex items-center gap-1.5 text-sm">
+                  <ChefHat className="w-4 h-4 text-primary-600" /> Ingredients
+                </h4>
+                {selectedRecipe.ingredients && selectedRecipe.ingredients.length > 0 ? (
+                  <ul className="space-y-1.5">
+                    {selectedRecipe.ingredients.map((ing, i) => (
+                      <li key={i} className="text-sm text-neutral-600 flex items-start gap-2 bg-neutral-50 rounded-lg px-3 py-1.5">
+                        <span className="w-1.5 h-1.5 rounded-full bg-primary-500 mt-2 flex-shrink-0" />
+                        <span>{ing}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-sm text-neutral-400">No ingredient list provided.</p>
+                )}
+              </div>
+
+              <div>
+                <h4 className="font-display font-semibold text-neutral-800 mb-2 flex items-center gap-1.5 text-sm">
+                  <Clock className="w-4 h-4 text-primary-600" /> Instructions
+                </h4>
+                {selectedRecipe.steps && selectedRecipe.steps.length > 0 ? (
+                  <ol className="space-y-2.5">
+                    {selectedRecipe.steps.map((step, i) => (
+                      <li key={i} className="flex gap-2.5">
+                        <span className="flex-shrink-0 w-6 h-6 rounded-full bg-primary-600 text-white font-semibold flex items-center justify-center text-xs mt-0.5">
+                          {i + 1}
+                        </span>
+                        <p className="text-sm text-neutral-600 leading-relaxed">{step}</p>
+                      </li>
+                    ))}
+                  </ol>
+                ) : (
+                  <p className="text-sm text-neutral-400">No step-by-step instructions available.</p>
+                )}
+              </div>
+
+              <div className="flex gap-2 pt-2 border-t border-neutral-100">
+                {selectedRecipe.sourceUrl && (
+                  <a
+                    href={selectedRecipe.sourceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn-secondary flex items-center justify-center gap-1.5 text-sm"
+                  >
+                    <ExternalLink className="w-4 h-4" /> Source
+                  </a>
+                )}
+                <button
+                  onClick={() => {
+                    quickLogBudgetMeal(selectedRecipe);
+                    setSelectedRecipe(null);
+                  }}
+                  disabled={Boolean(loggedIds[selectedRecipe.spoonacular_id])}
+                  className="btn-primary flex-1 text-sm"
+                >
+                  {loggedIds[selectedRecipe.spoonacular_id]
+                    ? 'Logged to Today'
+                    : `+ Log to ${mealTypeLabel(selectedMealType)}`}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
