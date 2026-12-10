@@ -52,13 +52,17 @@ export function ProgressPage() {
   }, [loadData]);
 
   async function logWeight() {
-    if (!newWeight || Number(newWeight) <= 0) return;
+    const val = Number(newWeight);
+    if (!newWeight || Number.isNaN(val) || val < 20 || val > 300) {
+      setError('Please enter a valid weight between 20 kg and 300 kg.');
+      return;
+    }
     setError(null);
 
     const today = todayString();
     const { error } = await apiRequest('/api/weight-logs', {
       method: 'POST',
-      body: JSON.stringify({ date: today, weight_kg: Number(newWeight) }),
+      body: JSON.stringify({ date: today, weight_kg: val }),
     });
 
     if (error) {
@@ -302,12 +306,15 @@ export function ProgressPage() {
             <input
               type="number"
               step="0.1"
+              min={20}
+              max={300}
               value={newWeight}
               onChange={(e) => setNewWeight(e.target.value)}
-              placeholder="e.g. 72.5"
-              className="input-field mb-4"
+              placeholder="e.g. 72.5 (20 - 300 kg)"
+              className="input-field mb-1.5"
               autoFocus
             />
+            <p className="text-xs text-neutral-400 mb-4">Allowed range: 20 – 300 kg</p>
 
             {error && <div className="bg-red-50 text-red-600 text-sm rounded-xl px-4 py-3 mb-4">{error}</div>}
 

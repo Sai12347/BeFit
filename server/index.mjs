@@ -468,6 +468,12 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'PUT' && pathname === '/api/profile') {
       const body = await readJsonBody(req);
+      if (body.weight_kg !== undefined && body.weight_kg !== null && body.weight_kg !== '') {
+        const w = Number(body.weight_kg);
+        if (Number.isNaN(w) || w < 20 || w > 300) {
+          return sendJson(res, 400, { error: 'Weight must be between 20 kg and 300 kg.' });
+        }
+      }
       const existing = getProfile(user.id);
       const now = new Date().toISOString();
 
@@ -654,8 +660,8 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const date = String(body.date || '').trim();
       const weightKg = Number(body.weight_kg);
-      if (!date || !weightKg || weightKg <= 0) {
-        return sendJson(res, 400, { error: 'Valid date and weight_kg are required.' });
+      if (!date || Number.isNaN(weightKg) || weightKg < 20 || weightKg > 300) {
+        return sendJson(res, 400, { error: 'Please enter a valid weight between 20 kg and 300 kg.' });
       }
 
       const existing = db

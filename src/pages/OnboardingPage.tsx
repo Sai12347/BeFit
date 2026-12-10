@@ -45,7 +45,11 @@ export function OnboardingPage() {
 
   const canProceed = () => {
     if (step === 0) return name.trim().length > 0 && age && Number(age) > 0;
-    if (step === 1) return heightCm && Number(heightCm) > 0 && weightKg && Number(weightKg) > 0;
+    if (step === 1) {
+      const h = Number(heightCm);
+      const w = Number(weightKg);
+      return Boolean(heightCm && h > 0 && weightKg && w >= 20 && w <= 300);
+    }
     if (step === 2) return activityLevel && goal;
     if (step === 3) return true;
     return false;
@@ -209,11 +213,16 @@ export function OnboardingPage() {
                 <input
                   type="number"
                   step="0.1"
+                  min={20}
+                  max={300}
                   value={weightKg}
                   onChange={(e) => setWeightKg(e.target.value)}
-                  placeholder="70"
+                  placeholder="70 (20 - 300 kg)"
                   className="input-field"
                 />
+                {weightKg && (Number(weightKg) < 20 || Number(weightKg) > 300) && (
+                  <p className="text-xs text-red-500 mt-1">Please enter a weight between 20 kg and 300 kg.</p>
+                )}
               </div>
 
               {heightCm && weightKg && Number(heightCm) > 0 && Number(weightKg) > 0 && (

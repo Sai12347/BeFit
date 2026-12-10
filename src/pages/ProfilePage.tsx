@@ -55,6 +55,13 @@ export function ProfilePage() {
 
   async function handleSave() {
     setError(null);
+    if (form.weight_kg !== undefined && form.weight_kg !== null) {
+      const w = Number(form.weight_kg);
+      if (Number.isNaN(w) || w < 20 || w > 300) {
+        setError('Please enter a valid weight between 20 kg and 300 kg.');
+        return;
+      }
+    }
     setSaving(true);
 
     const { error } = await apiRequest('/api/profile', {
@@ -143,7 +150,8 @@ export function ProfilePage() {
             </div>
             <div>
               <label className="block text-sm font-medium text-neutral-700 mb-1.5">Weight (kg)</label>
-              <input type="number" step="0.1" value={form.weight_kg ?? ''} onChange={(e) => update('weight_kg', Number(e.target.value))} className="input-field" />
+              <input type="number" step="0.1" min={20} max={300} value={form.weight_kg ?? ''} onChange={(e) => update('weight_kg', Number(e.target.value))} className="input-field" />
+              <p className="text-xs text-neutral-400 mt-1">20 – 300 kg</p>
             </div>
           </div>
         </div>
